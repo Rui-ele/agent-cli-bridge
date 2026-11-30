@@ -594,6 +594,13 @@ Path(sys.argv[sys.argv.index("-o")+1]).write_text(json.dumps(""" + repr(ANSWER) 
         with self.assertRaisesRegex(cc.Blocked, "context_overflow"):
             cc.package("t"*1000, messages, [], "full", "ro", 200)
 
+    def test_package_header_tells_worker_when_to_return_blocked(self):
+        for caller in ("claude", "codex"):
+            p, _ = cc.package("task", [], [], "none", "ro", 5000, caller=caller)
+            head = p.split("## 当前任务")[0]
+            self.assertIn("前提与你查到的证据冲突", head)
+            self.assertIn("status 设为 blocked", head)
+
     def test_redaction_before_preview_and_denied_files(self):
         raw = ("sk-abcdefghijklmnop AKIA1234567890123456 ghp_abcdefghijklmnopqrst "
                "github_pat_abcdefghijklmnopqrst xoxb-0123456789 xoxp-0123456789 "
