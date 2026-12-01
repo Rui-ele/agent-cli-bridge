@@ -618,6 +618,10 @@ Path(sys.argv[sys.argv.index("-o")+1]).write_text(json.dumps(""" + repr(ANSWER) 
         for path in (link, target, self.project / "id_ed25519", self.project / "credentials.json"):
             with self.assertRaisesRegex(cc.Blocked, "sensitive"):
                 cc.safe_file(path)
+        missing = self.project / "a.md b.md"
+        with self.assertRaises(cc.Blocked) as caught:
+            cc.safe_file(missing)
+        self.assertEqual(str(caught.exception), f"input_file_missing_or_not_regular: {missing}")
 
     def test_session_selection_and_window(self):
         name = cc.re.sub(r"[^a-zA-Z0-9]", "-", str(self.project))

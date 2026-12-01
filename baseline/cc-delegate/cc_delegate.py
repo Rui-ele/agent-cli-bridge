@@ -182,7 +182,8 @@ def safe_file(path):
     if sensitive(path) or sensitive(path.resolve()):
         raise Blocked("refused_sensitive_path")
     if not path.is_file():
-        raise Blocked("input_file_missing_or_not_regular")
+        # Name the path: several includes fail alike, and a shell that keeps "a b" as one word looks like a missing file.
+        raise Blocked(f"input_file_missing_or_not_regular: {path}")
     return path.resolve()
 
 
