@@ -436,27 +436,67 @@ class Piece:
 # Section names of the task-brief skeleton in the delegate skill, with the aliases briefs use.
 BRIEF_SECTIONS = {"目标": ("目标",), "范围和输入": ("范围和输入", "范围", "输入"), "前提": ("前提",),
                   "约束": ("约束",), "验证": ("验证", "判定标准"), "交付": ("交付",),
-                  "检查维度": ("检查维度", "比较基线")}
+                  "检查维度": ("检查维度", "比较基线"),
+                  # Not required here, but they end the section before them.
+                  "其他": ("问题", "用途", "什么算查够", "查够", "每条给出处", "背景", "另请留意", "说明")}
 BRIEF_HEADING = re.compile(
     r"^\s*(?:#{1,6}\s*|[-*+]\s+|\d+[.、]\s*)?(?:\*\*)?(" + "|".join(
         sorted({a for names in BRIEF_SECTIONS.values() for a in names}, key=len, reverse=True))
     + r")(?:\*\*)?\s*(?:[（(][^）)\n]*[）)])?\s*(?:\*\*)?\s*(?:[：:]|$)", re.M)
 
 
-def brief_sections(task):
+def brief_sections(task, headings=False):
+    """Section bodies by name; with headings=True each body keeps its heading line,
+    where a qualifier such as 前提（已核实） lives."""
     found, matches = {}, list(BRIEF_HEADING.finditer(task))
     for i, match in enumerate(matches):
         name = next(k for k, names in BRIEF_SECTIONS.items() if match.group(1) in names)
         end = matches[i + 1].start() if i + 1 < len(matches) else len(task)
-        found[name] = found.get(name, "") + task[match.end():end]
+        found[name] = found.get(name, "") + task[match.start() if headings else match.end():end]
     return found
+
+
+# Each gap the check can report, with the skill's rule for it: a session that never loaded
+# the skill learns the rule from the receipt instead of patching just enough to pass.
+BRIEF_RULES = {
+    "目标": "一两句，交付物是什么、给谁用。",
+    "交付": "格式和可检查的上限（字数、条数），结论先行。不写「尽量简短」。",
+    "交付里的可检查上限（字数或条数）": "上限要能数：写字数或条数，不写「尽量简短」。",
+    "范围和输入": "相关文件、要审的材料、上一轮报告，用 --include 传，不贴进正文。",
+    "前提": "分「已核实」（附出处）和「推测」。没把握的放推测，不写成事实；接单方往往照着错误的前提做下去。",
+    "前提分「已核实」和「推测」": "每条前提标明是已核实还是推测；确实没有前提时写「前提：无」。",
+    "「已核实」附出处": "已核实的前提写明怎么核实的：文件和行号、命令和结果、链接或日志。",
+    "约束": "要保留的行为和不能弄坏的东西（写代码必填）。用平实的条件句，不堆「必须」「绝对」。",
+    "验证": "一条能运行的测试或检查命令；非代码写判定标准（怎样算做完、做对）。",
+    "检查维度": "给比较基线和检查维度（正确性、回归、测试缺口）。",
+    "「必须先修 / 建议」两级": "分「必须先修（说得出触发场景）」和「建议」，注明文件和行号。",
+    "列出没检查到的部分": "没有问题就直说，并列出没检查到的部分。",
+    "什么算查够": "写问题、用途、什么算查够。",
+    "每条给出处": "每条给出处 URL，并注明是否亲自打开原文；证据冲突或查不到时如实写。",
+    "每条结论注明依据": "每条结论注明依据（文件和段落，或是否打开过原文）。",
+}
+# Rules no script can check; repeated on every block so the writer sees them at dispatch time.
+BRIEF_REMINDERS = {
+    "review": "审阅不写 CC 的预判；CC 怀疑的点放最后，标「另请留意」。有上一轮时只给上一轮发现的原文和编号，逐条判定。",
+    "research": "候选来源最多点名两三个，其余让接单方自己找。",
+    "code": "写目标、约束和验证，不写实现步骤；已经定了的做法才写，并标「已定」。",
+    "agy": "给 agy 一次只派一件事。",
+}
+SOURCE_HINT = re.compile(r"出处|来源|见|据|`|https?://|:\d+|第\s*\d+\s*行|§|\.\w{1,5}\b|日志|命令|运行|实测|跑")
+
+
+class BriefIncomplete(Blocked):
+    def __init__(self, reason, detail):
+        super().__init__(reason)
+        self.detail = detail
 
 
 def brief_gaps(task, to, mode, kind, includes):
     """What the skill's skeleton asks for and this brief lacks.
 
     Briefs drifted into free-form labels that dropped premises, verification and the
-    per-model notes; checking presence is all a script can do, quality stays with the writer.
+    per-model notes. A script can check presence and a few markers; whether a section
+    says the right thing stays with the writer.
     """
     sections = brief_sections(task)
     need = ["目标", "交付"]
@@ -466,14 +506,28 @@ def brief_gaps(task, to, mode, kind, includes):
         # GPT carries out a wrong premise rather than question it.
         need.append("前提")
     if mode == "write" or kind == "code":
-        need += ["约束", "验证"]
+        need.append("约束")
+    if mode == "write" or kind in ("code", "other"):
+        # Review and research carry their own criteria: the two levels and "what counts as enough".
+        need.append("验证")
     if kind == "review":
         need.append("检查维度")
     gaps = [name for name in need if not sections.get(name, "").strip()]
     if "交付" not in gaps and not re.search(r"\d", sections["交付"]):
         gaps.append("交付里的可检查上限（字数或条数）")
-    if kind == "review" and not re.search(r"必须先?修", task):
-        gaps.append("「必须先修 / 建议」两级")
+    premise = sections.get("前提", "").strip()
+    if premise and not re.fullmatch(r"无[。.]?", premise):
+        premise = brief_sections(task, headings=True)["前提"]
+        if "已核实" not in premise and "推测" not in premise:
+            gaps.append("前提分「已核实」和「推测」")
+        verified = [line for line in premise.splitlines() if "已核实" in line]
+        if verified and not any(SOURCE_HINT.search(line.split("已核实", 1)[1]) for line in verified):
+            gaps.append("「已核实」附出处")
+    if kind == "review":
+        if not re.search(r"必须先?修", task):
+            gaps.append("「必须先修 / 建议」两级")
+        if not re.search(r"没检查到|未检查|没有检查|没查到", task):
+            gaps.append("列出没检查到的部分")
     if kind == "research":
         if "查够" not in task:
             gaps.append("什么算查够")
@@ -484,16 +538,41 @@ def brief_gaps(task, to, mode, kind, includes):
     return gaps
 
 
+def skill_brief_section():
+    path = home() / "skills" / "delegate" / "SKILL.md"
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return None
+    match = re.search(r"^## 写任务说明\n.*?(?=^## |\Z)", text, re.M | re.S)
+    return match.group(0).strip() if match else None
+
+
+def brief_report(gaps, to, kind):
+    lines = ["# 任务说明没过检查", "", "按下面的规则补齐后重派。", "", "## 缺的部分", ""]
+    lines += [f"- **{gap}**：{BRIEF_RULES[gap]}" for gap in gaps]
+    reminders = [BRIEF_REMINDERS[k] for k in (kind, "agy" if to == "agy" else None) if k in BRIEF_REMINDERS]
+    if reminders:
+        lines += ["", "## 脚本查不出、也要照做的", ""] + [f"- {r}" for r in reminders]
+    section = skill_brief_section()
+    if section:
+        lines += ["", "## delegate 技能里的完整模板", "", section]
+    return "\n".join(lines) + "\n"
+
+
 def check_brief(args, task):
     if (os.getenv("CC_DELEGATE_BRIEF_CHECK") != "1" or args.caller != "claude" or args.resume
             or getattr(args, "fallback_from", None)):
         return
     kind = getattr(args, "kind", None)
     if not kind:
-        raise Blocked("task_brief_kind_missing: pass --kind code|review|research|other")
+        section = skill_brief_section()
+        raise BriefIncomplete("task_brief_kind_missing: pass --kind code|review|research|other",
+                              "# 任务说明没过检查\n\n派活要带 `--kind code|review|research|other`，并按模板写。\n"
+                              + (f"\n{section}\n" if section else ""))
     gaps = brief_gaps(task, args.to, args.mode, kind, args.include)
     if gaps:
-        raise Blocked("task_brief_incomplete: " + "、".join(gaps))
+        raise BriefIncomplete("task_brief_incomplete: " + "、".join(gaps), brief_report(gaps, args.to, kind))
 
 
 def package(task, messages, includes, tier, mode, size, caller="claude", workspace=None):
@@ -2985,6 +3064,9 @@ def run(args, driver, quiet=False):
             if status == "outcome_unknown" and reason not in reply["uncertainties"]:
                 reply["uncertainties"].append(reason)
             reply["summary"] = [meta["reason"]]
+            if isinstance(error, BriefIncomplete):
+                reply["report_markdown"] = error.detail
+                reply["summary"].append("每一项的规则和完整模板见 report_path，补齐后重派")
         finish()
         if meta.get("group_cleanup_confirmed") is False:
             reply["uncertainties"].append("group_cleanup_unconfirmed")
