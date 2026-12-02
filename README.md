@@ -179,6 +179,7 @@ python3 "$delegate" rollback TASK_ID
 | --- | --- |
 | `CC_DELEGATE_CODEX_BACKEND`、`CC_DELEGATE_AGY_BACKEND` | 各接单方的默认后端 |
 | `CC_DELEGATE_AGY_FALLBACK=1` | agy 失败时改派 Codex |
+| `CC_DELEGATE_BRIEF_CHECK=1` | CC 派活前按 delegate 技能的任务说明骨架核对，要求带 `--kind`；缺节时返回 blocked，不派出去。追问和失败改派不查 |
 | `CC_DELEGATE_MAX_WRITERS` | 同一仓库的写入任务上限，默认 4，可设正整数 |
 | `CC_DELEGATE_MAX_READERS` | 同一仓库的只读任务上限，设正整数才限制 |
 | `CC_DELEGATE_SLOT_WAIT` | 名额满时的最长等待秒数，默认 1800，设 `0` 立即返回 busy |

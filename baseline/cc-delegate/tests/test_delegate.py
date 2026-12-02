@@ -238,6 +238,7 @@ class DelegateCase(unittest.TestCase):
                                       "CODEX_HOME": str(self.profile / ".codex"),
                                       "CC_DELEGATE_CODEX_BACKEND": "exec",
                                       "CC_DELEGATE_AGY_FALLBACK": "0",
+                                      "CC_DELEGATE_BRIEF_CHECK": "0",
                                       "GIT_CEILING_DIRECTORIES": str(self.root),
                                       "GIT_CONFIG_NOSYSTEM": "1", "TMPDIR": str(self.root)})
         env.start()
@@ -622,6 +623,38 @@ Path(sys.argv[sys.argv.index("-o")+1]).write_text(json.dumps(""" + repr(ANSWER) 
         with self.assertRaises(cc.Blocked) as caught:
             cc.safe_file(missing)
         self.assertEqual(str(caught.exception), f"input_file_missing_or_not_regular: {missing}")
+
+    def test_brief_gaps_follow_skill_skeleton(self):
+        review = ("目标：审阅 PR，给所有者合并前参考。\n范围和输入：pr.diff。\n"
+                  "前提（已核实）：CI 失败与代码无关（见 Actions 日志）。\n检查维度：正确性、回归。\n"
+                  "交付：分「必须先修 / 建议」，不超过 600 字，每条注明依据。\n")
+        self.assertEqual(cc.brief_gaps(review, "codex", "ro", "review", ["pr.diff"]), [])
+        self.assertEqual(cc.brief_gaps(review, "agy", "ro", "review", ["pr.diff"]), [])
+        self.assertEqual(cc.brief_gaps("审阅一下这个 PR，尽量简短。", "codex", "ro", "review", ["pr.diff"]),
+                         ["目标", "交付", "范围和输入", "前提", "检查维度", "「必须先修 / 建议」两级"])
+        self.assertEqual(cc.brief_gaps("## 目标\n改文档\n## 交付\n尽量简短", "agy", "write", "other", []),
+                         ["约束", "验证", "交付里的可检查上限（字数或条数）", "每条结论注明依据"])
+        research = "目标：查外部做法。\n## 问题\n1. 有哪些框架\n## 交付\n不超过 2500 字。\n"
+        self.assertEqual(cc.brief_gaps(research, "codex", "ro", "research", []),
+                         ["前提", "什么算查够", "每条给出处"])
+        # Headings may be bold, numbered or carry a qualifier; an empty section does not count.
+        self.assertEqual(set(cc.brief_sections("**目标**：a\n- 前提（推测）：b\n1. 交付\nc\n约束：\n")),
+                         {"目标", "前提", "交付", "约束"})
+        self.assertIn("约束", cc.brief_gaps("目标：a\n约束：\n验证：b\n交付：3 条", "codex", "write", "code", []))
+
+    def test_brief_check_blocks_before_dispatch(self):
+        good = "目标：读 README。\n前提：无。\n交付：三句话，不超过 100 字。"
+        with patch.dict(os.environ, {"CC_DELEGATE_BRIEF_CHECK": "1"}):
+            d, data = self.run_task("--dry-run", expected=1)
+            self.assertEqual(data["status"], "blocked")
+            self.assertIn("task_brief_kind_missing", data["summary"][0])
+            self.assertFalse((d / "package.md").exists())
+            d, data = self.run_task("--dry-run", "--kind", "other", expected=1)
+            self.assertEqual(data["summary"][0], "task_brief_incomplete: 目标、交付、前提")
+            d, data = self.run_task("--dry-run", "--kind", "other", "--task", good)
+            self.assertEqual(data["status"], "dry_run")
+        d, data = self.run_task("--dry-run")
+        self.assertEqual(data["status"], "dry_run")
 
     def test_session_selection_and_window(self):
         name = cc.re.sub(r"[^a-zA-Z0-9]", "-", str(self.project))

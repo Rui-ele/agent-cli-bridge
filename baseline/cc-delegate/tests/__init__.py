@@ -1,5 +1,9 @@
+import os
 from pathlib import Path
 import tempfile
+
+# The local CC setup turns the brief check on; fixtures use short synthetic tasks.
+os.environ.pop("CC_DELEGATE_BRIEF_CHECK", None)
 
 
 def temp_workspace(case):
