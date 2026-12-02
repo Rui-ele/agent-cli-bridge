@@ -433,6 +433,69 @@ class Piece:
     condensed: str = ""
 
 
+# Section names of the task-brief skeleton in the delegate skill, with the aliases briefs use.
+BRIEF_SECTIONS = {"目标": ("目标",), "范围和输入": ("范围和输入", "范围", "输入"), "前提": ("前提",),
+                  "约束": ("约束",), "验证": ("验证", "判定标准"), "交付": ("交付",),
+                  "检查维度": ("检查维度", "比较基线")}
+BRIEF_HEADING = re.compile(
+    r"^\s*(?:#{1,6}\s*|[-*+]\s+|\d+[.、]\s*)?(?:\*\*)?(" + "|".join(
+        sorted({a for names in BRIEF_SECTIONS.values() for a in names}, key=len, reverse=True))
+    + r")(?:\*\*)?\s*(?:[（(][^）)\n]*[）)])?\s*(?:\*\*)?\s*(?:[：:]|$)", re.M)
+
+
+def brief_sections(task):
+    found, matches = {}, list(BRIEF_HEADING.finditer(task))
+    for i, match in enumerate(matches):
+        name = next(k for k, names in BRIEF_SECTIONS.items() if match.group(1) in names)
+        end = matches[i + 1].start() if i + 1 < len(matches) else len(task)
+        found[name] = found.get(name, "") + task[match.end():end]
+    return found
+
+
+def brief_gaps(task, to, mode, kind, includes):
+    """What the skill's skeleton asks for and this brief lacks.
+
+    Briefs drifted into free-form labels that dropped premises, verification and the
+    per-model notes; checking presence is all a script can do, quality stays with the writer.
+    """
+    sections = brief_sections(task)
+    need = ["目标", "交付"]
+    if includes:
+        need.append("范围和输入")
+    if to == "codex":
+        # GPT carries out a wrong premise rather than question it.
+        need.append("前提")
+    if mode == "write" or kind == "code":
+        need += ["约束", "验证"]
+    if kind == "review":
+        need.append("检查维度")
+    gaps = [name for name in need if not sections.get(name, "").strip()]
+    if "交付" not in gaps and not re.search(r"\d", sections["交付"]):
+        gaps.append("交付里的可检查上限（字数或条数）")
+    if kind == "review" and not re.search(r"必须先?修", task):
+        gaps.append("「必须先修 / 建议」两级")
+    if kind == "research":
+        if "查够" not in task:
+            gaps.append("什么算查够")
+        if "出处" not in task:
+            gaps.append("每条给出处")
+    if to == "agy" and "依据" not in task and "出处" not in task:
+        gaps.append("每条结论注明依据")
+    return gaps
+
+
+def check_brief(args, task):
+    if (os.getenv("CC_DELEGATE_BRIEF_CHECK") != "1" or args.caller != "claude" or args.resume
+            or getattr(args, "fallback_from", None)):
+        return
+    kind = getattr(args, "kind", None)
+    if not kind:
+        raise Blocked("task_brief_kind_missing: pass --kind code|review|research|other")
+    gaps = brief_gaps(task, args.to, args.mode, kind, args.include)
+    if gaps:
+        raise Blocked("task_brief_incomplete: " + "、".join(gaps))
+
+
 def package(task, messages, includes, tier, mode, size, caller="claude", workspace=None):
     redactions = 0
 
@@ -2805,6 +2868,7 @@ def run(args, driver, quiet=False):
                 meta["codex_session"] = str(path)
                 messages = load_codex_session(path, tier)
             task = args.task if args.task is not None else safe_file(args.task_file).read_text(encoding="utf-8")
+            check_brief(args, task)
             size, estimated = driver.window(args.model)
             meta.update(context_window=size, window_estimated=estimated)
             files = [project / Path(p).expanduser() for p in args.include]
@@ -3560,6 +3624,8 @@ def main(argv=None):
     task = r.add_mutually_exclusive_group(required=True)
     task.add_argument("--task")
     task.add_argument("--task-file")
+    r.add_argument("--kind", choices=("code", "review", "research", "other"),
+                   help="task type for the brief check (CC_DELEGATE_BRIEF_CHECK=1)")
     r.add_argument("--context", choices=("none", "scoped", "session", "full"), default="none")
     r.add_argument("--cc-session")
     r.add_argument("--codex-session", metavar="FILE",
