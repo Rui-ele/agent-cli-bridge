@@ -2,7 +2,7 @@
 
 目的：Codex 或 agy 的模型更新（例如 agy 1.5.21 去掉 Argon、加了 Carbon），或者换订阅时，拿自己的真实任务把候选模型同题跑一遍，用结果更新本机分工规则（`~/.claude/model-routing.md`）的第一层能力表。本文只做设计，没有实现跑测脚本，也没有跑批量评测。
 
-分工：委托记账的统计、任务抽样和全文设计由 CC 完成；外部做法的调研由 Astra（codex `gpt-6.2-astra`，开启联网搜索）和 Neon 编排模型（agy `gemini-pro-orchestrator-neon`）各查一份，CC 合并、核对后改写（见第 5 节）。
+分工：委托记账的统计、任务抽样和全文设计由 CC 完成；外部做法的调研由 Astra（codex `gpt-6.2-astra`，开启联网搜索）和 Neon 编排模型（agy `gemini-pro-orchestrator-neon`）2026-12-02 并行各查一份（Astra 约 2.4 分钟，Neon 约 6.7 分钟），CC 合并、核对后改写（见第 5 节）。
 
 ## 结论
 
@@ -205,7 +205,7 @@
 
 ## 5. 外部可借鉴的做法
 
-Astra 列了 19 条来源并自称都打开过原文；CC 抽查了其中 6 个链接能打开，复算了符号检验的数字，其余没有逐条核对。下面是取舍后的总结。
+Astra 列了 19 条来源并自称都打开过原文；Neon 编排模型也列了 19 条，说明运行环境没有抓页工具，全部只看了搜索摘要。两份的主要结论一致。CC 抽查了 12 个链接能打开（其中两篇论文核对了标题），复算了符号检验的数字，其余没有逐条核对。下面是取舍后的总结。
 
 ### 怎么组织题库
 
@@ -217,8 +217,8 @@ Astra 列了 19 条来源并自称都打开过原文；CC 抽查了其中 6 个�
 
 ### 对应类别的公开 benchmark
 
-- 写代码：[SWE-bench Verified](https://openai.com/index/introducing-swe-bench-verified/) 用真实 issue、修复前的仓库和测试验收，区分「原先失败的用例修好没有」和「原先通过的有没有坏」。2.2 节照搬这两项。OpenAI 后来[不再用它评测](https://openai.com/index/why-we-no-longer-evaluate-swe-bench-verified/)，原因之一是模型能复现公开题的原始补丁、部分测试会拒绝正确解。本仓库是公开的，用它的历史提交出题同样有被训练数据收录的风险，所以私有题库里要留一批从没公开、也没拿来调过提示词的题，定期轮换。
-- 代码审阅：[ReviewBench](https://review-bench.ai/) 在真实 PR 上用人工核实过的问题算精确率和召回率。2.1 节的「命中数」是召回，「误报数」是精确率的另一面；审出旧参考里没有的新问题，人工核实成立后补进参考答案。
+- 写代码：[SWE-bench Verified](https://openai.com/index/introducing-swe-bench-verified/) 用真实 issue、修复前的仓库和测试验收，区分「原先失败的用例修好没有」和「原先通过的有没有坏」。2.2 节照搬这两项。[Terminal-Bench](https://github.com/harbor-framework/terminal-bench)（Neon 补充）更贴近我们的场景：让 CLI agent 在容器里的终端完成任务，用测试检查最终状态，不只看补丁。OpenAI 后来[不再用它评测](https://openai.com/index/why-we-no-longer-evaluate-swe-bench-verified/)，原因之一是模型能复现公开题的原始补丁、部分测试会拒绝正确解。本仓库是公开的，用它的历史提交出题同样有被训练数据收录的风险，所以私有题库里要留一批从没公开、也没拿来调过提示词的题，定期轮换。
+- 代码审阅：[ReviewBench](https://review-bench.ai/) 在真实 PR 上用人工核实过的问题算精确率和召回率。2.1 节的「命中数」是召回，「误报数」是精确率的另一面；审出旧参考里没有的新问题，人工核实成立后补进参考答案。Neon 另找到 [Martian 的 code-review-benchmark](https://github.com/withmartian/code-review-benchmark)，同样用真实 PR 的已知 bug 集、多个裁判做匹配，未细读。
 - 调研：[BrowseComp](https://openai.com/index/browsecomp/) 只出答案唯一、简短、可核实的难找问题。2.4 节按这个标准选题，开放式综述不进题库。
 - 前端和审美：[WebDev Arena](https://arena.ai/blog/webdev-arena) 让两个模型做同一需求，用户实际操作后投票。2.9 节的成对盲评照这个做。
 - 写作：[EQ-Bench Creative Writing v3](https://raw.githubusercontent.com/EQ-bench/creative-writing-bench/main/README.md) 先按量表逐篇打分，成绩接近的再做同题成对比较。2.6、2.7 节可以用同样的两步：自动指标筛一遍，接近的才请用户盲评，省用户时间。
@@ -228,17 +228,20 @@ Astra 列了 19 条来源并自称都打开过原文；CC 抽查了其中 6 个�
 
 - 位置偏差（[MT-Bench 论文](https://arxiv.org/html/2306.05685)）：同一对答案换个顺序，胜者可能就变了。成对比较时 A/B、B/A 各判一次，两次一致才算数，不一致的交用户。
 - 长度偏差（[AlpacaEval 长度控制](https://arxiv.org/html/2404.04475v1)）：裁判偏爱长答案。任务里给篇幅上限；「更长且胜出」的样本单独标出来复核。
-- 自家偏好（[Panickssery 等](https://arxiv.org/html/2404.13076v1)）：有的裁判认得出并偏爱自己的产出。所以裁判尽量不和被测模型同家，或者 GPT 和 Gemini 各判一次，看谁在判自家产出时偏离用户的判断。
+- 位置偏差在两个模型实力接近时更严重（[Judging the Judges](https://arxiv.org/abs/2406.07791)，Neon 补充），正是我们比 GPT 和 Gemini 时的情形，所以不能只按一种顺序判。
+- 自家偏好（[Panickssery 等](https://arxiv.org/html/2404.13076v1)）：有的裁判认得出并偏爱自己的产出。我们主要比 GPT 和 Gemini，两家互判都有嫌疑。Neon 建议引入第三家当裁判：可以用 agy 里的 `claude-opus-5-5`，花的是 agy 额度而不是 CC 额度；这个做法未验证，实现时先拿几道题和用户的判断对一下。
 
 ### 题少时怎么判断「有差别」
 
 - 先报同题的胜、负、平（[NIST 符号检验](https://www.itl.nist.gov/div898/software/dataplot/refman1/auxillar/signtest.htm)）。10 道题 8 胜 2 负，双侧概率约 11%，按 5% 的标准还不够说明有差别。也就是说，以我们每类 3–6 题的量，只有压倒性的差距（例如 12-01 的 6 对 1）才能直接改分工，接近的结果维持原分工、继续攒题。
 - [Anthropic 关于评测统计的文章](https://www.anthropic.com/research/statistical-approach-to-model-evals)建议看同题分差，按题做成对 bootstrap 给区间，并按想检出的最小差距估题量。实现时汇总表里给出每对模型的同题分差和区间。
+- [Adding Error Bars to Evals](https://arxiv.org/abs/2411.00640)（Neon 补充）同样主张同题配对、给标准误，并给出估题量的公式。
+- 防止对旧题过拟合：[LiveCodeBench](https://arxiv.org/abs/2403.07974) 持续收新题。题库可以分成「固定回归集」（每轮都跑，用来跨轮比较）和「滚动近期集」（从最近的真实任务里补，旧的退役）。
 - 多个模型两两比较时，[Chatbot Arena](https://arxiv.org/html/2403.04132v1) 用 Bradley–Terry 从胜负估相对强弱。我们每轮通常只比两三个模型，直接列胜负平和决定胜负的那几题就够了。
 
 ### 对设计的修改
 
-据此在上文补了三点：私有题库要留一批不公开的题（防污染）；成对盲评正反各判一次；总分接近时用胜负平加区间判断，不直接改分工。
+据此在上文补了三点：私有题库要留一批不公开的题（防污染）；成对盲评正反各判一次；总分接近时用胜负平加区间判断，不直接改分工。第三家裁判和「固定集 + 滚动集」留到实现时再定。
 
 ## 未核实
 
