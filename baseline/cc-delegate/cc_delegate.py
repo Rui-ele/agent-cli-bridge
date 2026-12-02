@@ -442,7 +442,8 @@ BRIEF_SECTIONS = {"目标": ("目标",), "范围和输入": ("范围和输入", 
 
 
 # Heading whitespace includes full-width spaces, but a blank line must stay outside the match.
-INLINE_SPACE = r"[^\S\r\n]"
+# \s also covers vertical tab, form feed and Unicode line/paragraph separators.
+INLINE_SPACE = r"[^\S\r\n\x0b\x0c\x1c-\x1e\x85\u2028\u2029]"
 
 
 def _heading(names, prefix):
@@ -509,8 +510,11 @@ SOURCE_HINT = re.compile(r"出处|来源|依据|根据|(?<![意看遇听])见|`|
                          r"日志|命令|运行|实测|跑了|截图|原文|commit|提交")
 LIST_ITEM = re.compile(r"^\s*(?:[-*+]\s+|\d+[.、)]\s*)")
 PREMISE_LABEL = re.compile(r"(?:\*\*)?[「“]?(?:已核实|推测)(?=[」”\s*：:（(,，、]|$)")
-DELIVERY_QUANTITY = re.compile(rf"(?:\d+|[一二三四五六七八九十两百千]+){INLINE_SPACE}*"
-                               rf"(?:个{INLINE_SPACE}*)?[条字句段项行页点]")
+# A count with its unit, or a number after a limit word. 点 is left out: 三点 is usually a time.
+_NUMBER = r"(?:\d+|[一二三四五六七八九十两百千万]+)"
+DELIVERY_QUANTITY = re.compile(
+    rf"{_NUMBER}{INLINE_SPACE}*(?:个{INLINE_SPACE}*)?[条字句段项行页]"
+    rf"|(?:字数|条数|篇幅|上限|不超过|不多于|最多|至多)[^\n\d一二三四五六七八九十两百千万]{{0,8}}{_NUMBER}")
 
 
 # Receipts stay within 15 lines; a blocked one has six fixed rows plus the reason and a pointer.
@@ -536,15 +540,17 @@ def premise_gaps(heading, body):
     default = qualifier.group(1) if qualifier else ""
     inline, _, rest = body.partition("\n")
     items = [inline] if inline.strip() else []
-    item_indent = None
+    item_indent = 0 if items else None
     for line in rest.splitlines():
         content = line.lstrip()
         if not content:
             continue
         indent = len(line[:-len(content)].expandtabs(4))
-        starts_item = LIST_ITEM.match(content) or PREMISE_LABEL.match(content)
-        # An indented source bullet belongs to the premise it supports.
-        if not items or (starts_item and (item_indent is None or indent <= item_indent)):
+        labelled = PREMISE_LABEL.match(LIST_ITEM.sub("", content, count=1))
+        starts_item = LIST_ITEM.match(content) or labelled
+        # An indented source bullet belongs to the premise it supports; an indented line
+        # with its own label is a premise of its own and needs its own source.
+        if not items or labelled or (starts_item and (item_indent is None or indent <= item_indent)):
             items.append(line)
             item_indent = indent
         else:
@@ -588,7 +594,7 @@ def brief_gaps(task, to, mode, kind, includes):
         if name == "前提" and body.strip() and not re.fullmatch(r"无[。.]?", body.strip()):
             gaps.extend(gap for gap in premise_gaps(heading, body) if gap not in gaps)
     if kind == "review":
-        if not re.search(r"必须先?修", task) or "建议" not in task:
+        if not re.search(r"必须先?修", task) or not re.search(r"建议(?!书)", task):
             gaps.append("「必须先修 / 建议」两级")
         if not re.search(r"(?:没|未|没有)(?:检查|核查|查|审)到?的?部分|没检查到|没查到", task):
             gaps.append("列出没检查到的部分")

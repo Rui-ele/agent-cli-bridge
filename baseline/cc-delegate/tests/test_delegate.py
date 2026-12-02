@@ -660,6 +660,23 @@ Path(sys.argv[sys.argv.index("-o")+1]).write_text(json.dumps(""" + repr(ANSWER) 
                     _, data = self.run_task("--dry-run", "--kind", "other", "--task", variant)
                     self.assertEqual(data["status"], "dry_run")
 
+    def test_brief_round_two_review_samples(self):
+        base = "目标：a\n验证：b\n"
+        gaps = lambda rest: cc.brief_gaps(base + rest, "codex", "ro", "other", [])
+        limit = ["交付里的可检查上限（字数或条数）"]
+        # A limit written as a number after a limit word counts; a time does not.
+        self.assertEqual(gaps("交付：总字数上限为 300\n前提：无\n"), [])
+        self.assertEqual(gaps("交付：下午三点前提交，篇幅不限\n前提：无\n"), limit)
+        # An indented premise with its own label needs its own source.
+        self.assertEqual(gaps("交付：3 条\n前提：\n- 已核实：A（见 CI 日志）\n  - 已核实：B\n"),
+                         ["「已核实」附出处"])
+        self.assertEqual(gaps("交付：3 条\n前提：已核实：A\n  - 出处：CI 日志\n"), [])
+        # A Unicode line separator is not heading whitespace.
+        self.assertEqual(gaps("前提：无\n交付：\n## 说明：最多 3 条\n"), [])
+        review = cc.brief_gaps("目标：审阅建议书\n检查维度：x\n交付：只列必须先修，3 条，列出没检查到的部分\n",
+                               "codex", "ro", "review", [])
+        self.assertIn("「必须先修 / 建议」两级", review)
+
     def test_brief_premises_are_labelled_and_sourced(self):
         base = "目标：a\n验证：b\n交付：3 条\n"
         gaps = lambda premise: cc.brief_gaps(base + premise, "codex", "ro", "other", [])
