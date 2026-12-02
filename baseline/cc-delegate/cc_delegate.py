@@ -1995,7 +1995,8 @@ class WorkerEvents:
         self.driver = driver_for(driver) if isinstance(driver, str) else driver
         self.session = None
         self.usage = None
-        self.reply = ""
+        # None until the worker sends a final answer, so an explicit "" can be told apart.
+        self.reply = None
         self.error = None
         self.saw_result = False
         self.item_ids = set()
@@ -3088,13 +3089,20 @@ def run(args, driver, quiet=False):
                 if last.is_symlink() or last.resolve().parent != d.resolve():
                     raise OSError("unsafe_worker_output_link")
                 output = events.driver.output(last, events)
-                if not output:
+                # agy can finish with status SUCCESS and an empty response, e.g. after a denied
+                # read; dumping the event stream then reads as a schema failure and hides that.
+                empty = output == "" and events.reply == "" and meta["status"] != "outcome_unknown"
+                if not output and not empty:
                     output = raw_stdout(d)
                 if not isinstance(output, str):
                     output = dumps(output)
                 if not last.exists():
                     save_text(last, output)
-                if meta["status"] == "outcome_unknown":
+                if empty:
+                    reply = dict(status="partial", summary=["接单方结束时最终答复为空；可续接同一会话请它补交答复。"],
+                                 uncertainties=["empty_worker_response"], report_markdown="")
+                    meta["status"] = "partial"
+                elif meta["status"] == "outcome_unknown":
                     reply["report_markdown"] = parse_reply(output)["report_markdown"]
                 else:
                     reply = parse_reply(output)

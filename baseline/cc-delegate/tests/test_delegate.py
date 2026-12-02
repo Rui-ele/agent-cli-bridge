@@ -792,6 +792,19 @@ Path(sys.argv[sys.argv.index("-o")+1]).write_text(json.dumps(""" + repr(ANSWER) 
         self.assertEqual(rows[-1]["cc_cost_after"]["value"], 7)
         self.assertEqual(rows[-1]["outcome"], "edited")
 
+    def test_agy_empty_response_is_reported_as_such(self):
+        # agy can end with SUCCESS and no answer; the event stream must not pose as the report.
+        self.worker("agy",
+                    'sys.stdin.read()\n'
+                    'print(json.dumps({"event":"step_update","step_update":{"step_type":"tool","state":"ERROR"}}))\n'
+                    'print(json.dumps({"event":"result","result":{"conversation_id":"c1",'
+                    '"status":"SUCCESS","response":""}}))\n')
+        d, data = self.run_task(worker="agy")
+        self.assertEqual(data["status"], "partial")
+        self.assertEqual(data["uncertainties"], ["empty_worker_response"])
+        self.assertEqual(data["worker_session_id"], "c1")
+        self.assertEqual((d / "report.md").read_text(), "")
+
     def test_codex_loop_warnings_and_worktree(self):
         cc.git(self.project, "init", "-q")
         (self.project / "a").write_text("before\n")
