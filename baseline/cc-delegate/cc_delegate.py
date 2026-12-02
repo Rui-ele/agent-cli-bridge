@@ -441,30 +441,38 @@ BRIEF_SECTIONS = {"目标": ("目标",), "范围和输入": ("范围和输入", 
                   "其他": ("问题", "用途", "什么算查够", "查够", "每条给出处", "背景", "另请留意", "说明")}
 
 
-# Blanks are [ \t], not \s: \s crosses newlines, so a blank line before a heading pulled the
-# section start onto the empty line and the heading text out of the section's first line.
+# Heading whitespace includes full-width spaces, but a blank line must stay outside the match.
+INLINE_SPACE = r"[^\S\r\n]"
+
+
 def _heading(names, prefix):
-    return (r"^[ \t]*" + prefix + r"(?:\*\*)?(" + "|".join(sorted(names, key=len, reverse=True))
-            + r")(?:\*\*)?[ \t]*(?:[（(][^）)\n]*[）)])?[ \t]*(?:\*\*)?[ \t]*(?:[：:]|$)")
+    blank = INLINE_SPACE + "*"
+    labels = "|".join(sorted(names, key=len, reverse=True))
+    return (rf"^{blank}{prefix}(?:\*\*)?({labels})(?:\*\*)?{blank}"
+            rf"(?:[（(][^）)\r\n]*[）)])?{blank}(?:\*\*)?{blank}(?:[：:]|(?=\r?$))")
 
 
 # Skeleton sections may be written as list labels too; the optional names only count as
 # Markdown headings, since "- 问题：…" inside a section is ordinary content.
 BRIEF_HEADING = re.compile(
     _heading({a for k, names in BRIEF_SECTIONS.items() if k != "其他" for a in names},
-             r"(?:#{1,6}[ \t]*|[-*+][ \t]+|\d+[.、][ \t]*)?")
-    + "|" + _heading(BRIEF_SECTIONS["其他"], r"#{1,6}[ \t]*"), re.M)
+             rf"(?:#{{1,6}}{INLINE_SPACE}*|[-*+]{INLINE_SPACE}+|\d+[.、]{INLINE_SPACE}*)?")
+    + "|" + _heading(BRIEF_SECTIONS["其他"], rf"#{{1,6}}{INLINE_SPACE}*"), re.M)
 
 
-def brief_sections(task, headings=False):
-    """Section bodies by name; with headings=True each body keeps its heading line,
-    where a qualifier such as 前提（已核实） lives."""
-    found, matches = {}, list(BRIEF_HEADING.finditer(task))
+def _brief_section_parts(task):
+    matches = list(BRIEF_HEADING.finditer(task))
     for i, match in enumerate(matches):
         label = match.group(1) or match.group(2)
         name = next(k for k, names in BRIEF_SECTIONS.items() if label in names)
         end = matches[i + 1].start() if i + 1 < len(matches) else len(task)
-        found[name] = found.get(name, "") + task[match.start() if headings else match.end():end]
+        yield name, match.group(), task[match.end():end]
+
+
+def brief_sections(task, headings=False):
+    found = {}
+    for name, heading, body in _brief_section_parts(task):
+        found[name] = found.get(name, "") + (heading if headings else "") + body
     return found
 
 
@@ -500,6 +508,9 @@ SOURCE_HINT = re.compile(r"出处|来源|依据|根据|(?<![意看遇听])见|`|
                          r"\.(?:md|py|ts|tsx|js|json|txt|log|docx|xlsx|pdf|yml|yaml|toml|sql)\b|"
                          r"日志|命令|运行|实测|跑了|截图|原文|commit|提交")
 LIST_ITEM = re.compile(r"^\s*(?:[-*+]\s+|\d+[.、)]\s*)")
+PREMISE_LABEL = re.compile(r"(?:\*\*)?[「“]?(?:已核实|推测)(?=[」”\s*：:（(,，、]|$)")
+DELIVERY_QUANTITY = re.compile(rf"(?:\d+|[一二三四五六七八九十两百千]+){INLINE_SPACE}*"
+                               rf"(?:个{INLINE_SPACE}*)?[条字句段项行页点]")
 
 
 # Receipts stay within 15 lines; a blocked one has six fixed rows plus the reason and a pointer.
@@ -520,23 +531,22 @@ class BriefIncomplete(Blocked):
                           else f"{rest}规则见 report_path，完整模板在 delegate 技能「写任务说明」一节；补齐后重派")
 
 
-def premise_gaps(section):
-    """Judge each premise on its own: one sourced item must not cover for the rest.
-
-    A label in the heading (前提（已核实）) applies to every item below it; list items and
-    their continuation lines form one item each.
-    """
-    lines = section.splitlines()
-    heading, body = lines[0], lines[1:]
+def premise_gaps(heading, body):
     qualifier = re.search(r"[（(]([^）)]*)[）)]", heading.partition("前提")[2])
     default = qualifier.group(1) if qualifier else ""
-    first = re.split(r"[：:]", heading, maxsplit=1)
-    items = [first[1]] if len(first) > 1 and first[1].strip() else []
-    for line in body:
-        if not line.strip():
+    inline, _, rest = body.partition("\n")
+    items = [inline] if inline.strip() else []
+    item_indent = None
+    for line in rest.splitlines():
+        content = line.lstrip()
+        if not content:
             continue
-        if LIST_ITEM.match(line) or not items:
+        indent = len(line[:-len(content)].expandtabs(4))
+        starts_item = LIST_ITEM.match(content) or PREMISE_LABEL.match(content)
+        # An indented source bullet belongs to the premise it supports.
+        if not items or (starts_item and (item_indent is None or indent <= item_indent)):
             items.append(line)
+            item_indent = indent
         else:
             items[-1] += "\n" + line
     unlabelled = unsourced = False
@@ -572,13 +582,13 @@ def brief_gaps(task, to, mode, kind, includes):
     if kind == "review":
         need.append("检查维度")
     gaps = [name for name in need if not sections.get(name, "").strip()]
-    if "交付" not in gaps and not re.search(r"\d", sections["交付"]):
+    if "交付" not in gaps and not DELIVERY_QUANTITY.search(sections["交付"]):
         gaps.append("交付里的可检查上限（字数或条数）")
-    premise = sections.get("前提", "").strip()
-    if premise and not re.fullmatch(r"无[。.]?", premise):
-        gaps += premise_gaps(brief_sections(task, headings=True)["前提"])
+    for name, heading, body in _brief_section_parts(task):
+        if name == "前提" and body.strip() and not re.fullmatch(r"无[。.]?", body.strip()):
+            gaps.extend(gap for gap in premise_gaps(heading, body) if gap not in gaps)
     if kind == "review":
-        if not re.search(r"必须先?修", task):
+        if not re.search(r"必须先?修", task) or "建议" not in task:
             gaps.append("「必须先修 / 建议」两级")
         if not re.search(r"(?:没|未|没有)(?:检查|核查|查|审)到?的?部分|没检查到|没查到", task):
             gaps.append("列出没检查到的部分")
@@ -616,7 +626,7 @@ def brief_report(gaps, to, kind):
 
 def check_brief(args, task):
     if (os.getenv("CC_DELEGATE_BRIEF_CHECK") != "1" or args.caller != "claude" or args.resume
-            or getattr(args, "fallback_from", None)):
+            or getattr(args, "brief_checked", False)):
         return
     kind = getattr(args, "kind", None)
     if not kind:
@@ -627,6 +637,7 @@ def check_brief(args, task):
     gaps = brief_gaps(task, args.to, args.mode, kind, args.include)
     if gaps:
         raise BriefIncomplete("task_brief_incomplete: " + "、".join(gaps), brief_report(gaps, args.to, kind), gaps)
+    args.brief_checked = True
 
 
 def package(task, messages, includes, tier, mode, size, caller="claude", workspace=None):
@@ -1198,7 +1209,9 @@ class AcpTurn:
         await self.configure(result.get("configOptions") or [])
         prompt += "\n\n只输出一个符合以下 JSON schema 的 JSON 对象。\n" + dumps(SCHEMA)
         result = await self.request("session/prompt", sessionId=self.session, prompt=[dict(type="text", text=prompt)])
-        if self.text:
+        reason = result["stopReason"]
+        # A completed ACP turn can confirm an empty answer even without text chunks.
+        if self.text or (reason == "end_turn" and not self.stopping):
             worker_event("item.completed", item=dict(type="agent_message", text="".join(self.text)))
         usage = result.get("usage")
         if usage is not None:
@@ -1206,7 +1219,6 @@ class AcpTurn:
             if isinstance(usage.get("input_tokens"), int) and isinstance(usage.get("output_tokens"), int):
                 # agy already includes cache reads in input and thought tokens in output.
                 usage["total_tokens"] = usage["input_tokens"] + usage["output_tokens"]
-        reason = result["stopReason"]
         if reason != "end_turn" or self.stopping:
             worker_event("turn.failed", error=reason if not self.stopping else "cancelled", usage=usage)
             return 1
@@ -1396,7 +1408,7 @@ class ItemEventDriver(Driver):
         if kind == "agent_message":
             event.message = item.get("preview", item.get("text"))
             if typ == "item.completed":
-                event.reply = item.get("text", "")
+                event.reply = item.get("text")
         elif kind == "command_execution":
             event.command = item.get("command"), item.get("exit_code")
         if typ != "item.completed" or kind in ("agent_message", "reasoning"):
@@ -1766,7 +1778,7 @@ class ClaudePrint(SeatbeltDriver):
         reply = raw.get("structured_output")
         failed = raw.get("is_error") or raw.get("subtype") != "success"
         return WorkerEvent(session=raw.get("session_id") or UNSET, usage=self.usage(raw),
-                           reply=dumps(reply) if reply is not None else raw.get("result", ""),
+                           reply=dumps(reply) if reply is not None else raw.get("result"),
                            error=(raw.get("result") or "claude_error") if failed else UNSET,
                            permission_denials=len(raw.get("permission_denials") or []))
 
@@ -2987,8 +2999,10 @@ def run(args, driver, quiet=False):
                 meta["project_identity"] = files_lock(stack, project)
                 if git(project, "rev-parse", "--git-dir", check=False):
                     raise Blocked("files_workspace_requires_non_git_directory")
-                if isinstance(driver, AgyPrint) and not seatbelt_available():
-                    raise Blocked("os_sandbox_unavailable")
+            task = args.task if args.task is not None else safe_file(args.task_file).read_text(encoding="utf-8")
+            check_brief(args, task)
+            if files_mode and isinstance(driver, AgyPrint) and not seatbelt_available():
+                raise Blocked("os_sandbox_unavailable")
             driver.check_available()
             if driver.backend == "sdk":
                 args.sdk_python = driver.interpreter()
@@ -3001,8 +3015,6 @@ def run(args, driver, quiet=False):
                 path = codex_session_path(args.codex_session)
                 meta["codex_session"] = str(path)
                 messages = load_codex_session(path, tier)
-            task = args.task if args.task is not None else safe_file(args.task_file).read_text(encoding="utf-8")
-            check_brief(args, task)
             size, estimated = driver.window(args.model)
             meta.update(context_window=size, window_estimated=estimated)
             files = [project / Path(p).expanduser() for p in args.include]
@@ -3089,8 +3101,7 @@ def run(args, driver, quiet=False):
                 if last.is_symlink() or last.resolve().parent != d.resolve():
                     raise OSError("unsafe_worker_output_link")
                 output = events.driver.output(last, events)
-                # agy can finish with status SUCCESS and an empty response, e.g. after a denied
-                # read; dumping the event stream then reads as a schema failure and hides that.
+                # Dumping the event stream for an explicit empty answer hides what happened.
                 empty = output == "" and events.reply == "" and meta["status"] != "outcome_unknown"
                 if not output and not empty:
                     output = raw_stdout(d)
@@ -3099,7 +3110,10 @@ def run(args, driver, quiet=False):
                 if not last.exists():
                     save_text(last, output)
                 if empty:
-                    reply = dict(status="partial", summary=["接单方结束时最终答复为空；可续接同一会话请它补交答复。"],
+                    summary = "接单方结束时最终答复为空。"
+                    if meta["worker_session_id"] and not files_mode:
+                        summary += "可续接同一会话请它补交答复。"
+                    reply = dict(status="partial", summary=[summary],
                                  uncertainties=["empty_worker_response"], report_markdown="")
                     meta["status"] = "partial"
                 elif meta["status"] == "outcome_unknown":
@@ -3271,6 +3285,7 @@ def run_with_fallback(args, driver):
         retry.effort = suffix.group(1)
     retry.fallback_from = first["task_id"]
     retry.fallback_reason = first.get("reason") or first["status"]
+    retry.brief_checked = getattr(args, "brief_checked", False)
     return run(retry, redriver)
 
 

@@ -181,6 +181,16 @@ class AcpCase(unittest.TestCase):
         self.assertEqual((meta["status"], meta["uncertainties"]), ("partial", ["invalid_worker_response"]))
         self.assertEqual((d / "report.md").read_text(), "plain text from fixture")
 
+    def test_turn_without_text_distinguishes_end_turn_from_failure(self):
+        with self.subTest(stop="end_turn"), patch.dict(os.environ, ACP_TEXT=""):
+            d, meta = self.run_task()
+            self.assertEqual((meta["status"], meta["uncertainties"]), ("partial", ["empty_worker_response"]))
+            self.assertEqual((d / "report.md").read_text(), "")
+        with self.subTest(stop="max_tokens"), patch.dict(os.environ, ACP_TEXT="", ACP_STOP="max_tokens"):
+            d, meta = self.run_task(expected=2)
+            self.assertEqual((meta["status"], meta["uncertainties"]), ("outcome_unknown", ["worker_failed"]))
+            self.assertIn("max_tokens", (d / "report.md").read_text())
+
     def test_profile_path_escaping_and_realpath(self):
         directory = self.root / 'a"b\\c'
         directory.mkdir()

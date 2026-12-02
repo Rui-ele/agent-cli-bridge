@@ -652,6 +652,14 @@ Path(sys.argv[sys.argv.index("-o")+1]).write_text(json.dumps(""" + repr(ANSWER) 
             self.assertEqual(cc.brief_gaps(task, "codex", "ro", "other", []), [])
         self.assertEqual(cc.brief_sections("## 前提\n（已核实）x\n")["前提"], "\n（已核实）x\n")
 
+    def test_brief_task_accepts_full_width_space_and_crlf(self):
+        task = "## 目标\na\n\n## 前提\n无\n\n## 验证\nb\n\n## 交付\n3 条\n"
+        with patch.dict(os.environ, CC_DELEGATE_BRIEF_CHECK="1"):
+            for variant in (task.replace("## 目标", "##　目标"), task.replace("\n", "\r\n")):
+                with self.subTest(task=variant):
+                    _, data = self.run_task("--dry-run", "--kind", "other", "--task", variant)
+                    self.assertEqual(data["status"], "dry_run")
+
     def test_brief_premises_are_labelled_and_sourced(self):
         base = "目标：a\n验证：b\n交付：3 条\n"
         gaps = lambda premise: cc.brief_gaps(base + premise, "codex", "ro", "other", [])
@@ -671,8 +679,35 @@ Path(sys.argv[sys.argv.index("-o")+1]).write_text(json.dumps(""" + repr(ANSWER) 
         # "- 问题：" inside a section is content, not a new section.
         self.assertEqual(cc.brief_gaps("目标：\n- 问题：定位失败原因。\n验证：b\n前提：无\n交付：3 条",
                                        "codex", "ro", "other", []), [])
-        review = "目标：a\n检查维度：b\n前提：无\n交付：必须先修 3 条，最后列出未核查的部分。"
+        review = "目标：a\n检查维度：b\n前提：无\n交付：必须先修和建议共 3 条，最后列出未核查的部分。"
         self.assertEqual(cc.brief_gaps(review, "codex", "ro", "review", []), [])
+
+    def test_brief_nested_source_belongs_to_its_premise(self):
+        task = "目标：a\n验证：b\n交付：3 条\n前提：\n- 已核实：A\n  - 出处：CI 日志"
+        self.assertEqual(cc.brief_gaps(task, "codex", "ro", "other", []), [])
+
+    def test_brief_consecutive_labelled_premises_each_need_a_source(self):
+        task = "目标：a\n验证：b\n交付：3 条\n前提：\n已核实：A（见 CI 日志）\n已核实：B"
+        self.assertEqual(cc.brief_gaps(task, "codex", "ro", "other", []), ["「已核实」附出处"])
+
+    def test_brief_repeated_premise_sections_keep_their_own_labels(self):
+        task = "目标：a\n验证：b\n交付：3 条\n## 前提（已核实）\n- A（见日志）\n## 前提（推测）\n- B"
+        self.assertEqual(cc.brief_gaps(task, "codex", "ro", "other", []), [])
+
+    def test_brief_delivery_requires_a_quantity_with_a_unit(self):
+        task = "目标：a\n验证：b\n前提：无\n交付："
+        for limit in ("最多三条", "最多十二段", "不超过两百字", "最多 3000 字", "最多一千行"):
+            with self.subTest(limit=limit):
+                self.assertEqual(cc.brief_gaps(task + limit, "codex", "ro", "other", []), [])
+        self.assertEqual(cc.brief_gaps(task + "复核 PR #10，尽量简短", "codex", "ro", "other", []),
+                         ["交付里的可检查上限（字数或条数）"])
+
+    def test_brief_review_requires_both_levels(self):
+        task = "目标：a\n检查维度：b\n前提：无\n交付：列出{level}，最多 3 条，最后列出未核查的部分。"
+        for level in ("必须先修", "建议"):
+            with self.subTest(level=level):
+                self.assertEqual(cc.brief_gaps(task.format(level=level), "codex", "ro", "review", []),
+                                 ["「必须先修 / 建议」两级"])
 
     def test_brief_check_blocks_before_dispatch(self):
         good = "目标：读 README。\n前提：无。\n验证：三句话都能在 README 里找到依据。\n交付：三句话，不超过 100 字。"
@@ -803,7 +838,28 @@ Path(sys.argv[sys.argv.index("-o")+1]).write_text(json.dumps(""" + repr(ANSWER) 
         self.assertEqual(data["status"], "partial")
         self.assertEqual(data["uncertainties"], ["empty_worker_response"])
         self.assertEqual(data["worker_session_id"], "c1")
+        self.assertIn("续接同一会话", data["summary"][0])
         self.assertEqual((d / "report.md").read_text(), "")
+
+    def test_codex_message_without_text_preserves_raw_output(self):
+        frame = {"type": "item.completed", "item": {"type": "agent_message"}}
+        self.worker("codex", f"sys.stdin.read()\nprint(json.dumps({frame!r}))\n")
+        d, data = self.run_task()
+        self.assertEqual((data["status"], data["uncertainties"]), ("partial", ["invalid_worker_response"]))
+        self.assertEqual(json.loads((d / "report.md").read_text()), frame)
+
+    def test_empty_response_resume_hint_requires_session_and_resumable_workspace(self):
+        for session, args in ((None, ()), ("c1", ("--workspace", "files", "--mode", "write"))):
+            with self.subTest(session=session):
+                frames = []
+                if session:
+                    frames.append({"type": "thread.started", "thread_id": session})
+                frames.append({"type": "item.completed", "item": {"type": "agent_message", "text": ""}})
+                self.worker("codex", f"sys.stdin.read()\nfor frame in {frames!r}: print(json.dumps(frame))\n")
+                _, data = self.run_task(*args)
+                self.assertEqual(data["worker_session_id"], session)
+                self.assertIn("empty_worker_response", data["uncertainties"])
+                self.assertNotIn("续接同一会话", data["summary"][0])
 
     def test_codex_loop_warnings_and_worktree(self):
         cc.git(self.project, "init", "-q")
@@ -1626,6 +1682,21 @@ Path(sys.argv[sys.argv.index("-o")+1]).write_text(json.dumps(""" + repr(ANSWER) 
         data = json.loads((Path(json.loads(out.splitlines()[-1].split("=", 1)[1])) / "result.json").read_text())
         # The agy model name must not leak into the Codex retry.
         self.assertEqual((data["worker"], data["model"]), ("codex", "gpt-6.2-astra"))
+
+    def test_brief_check_precedes_missing_agy_fallback(self):
+        self.worker("codex", "sys.stdin.read()\n"
+                    "Path(sys.argv[sys.argv.index('-o')+1]).write_text(json.dumps(" + repr(ANSWER) + "))\n")
+        which = cc.shutil.which
+        with patch.dict(os.environ, CC_DELEGATE_BRIEF_CHECK="1"), \
+                patch.object(cc.shutil, "which", lambda name: None if name == "agy" else which(name)):
+            d, data = self.run_task("--fallback", "--backend", "exec", "--task", "请检查", worker="agy", expected=1)
+            self.assertEqual((data["worker"], data["status"]), ("agy", "blocked"))
+            self.assertIn("task_brief_kind_missing", data["reason"])
+            self.assertFalse((d / "command.txt").exists())
+            good = "目标：读 README。\n验证：检查原文。\n交付：带出处，最多 3 条。"
+            _, data = self.run_task("--fallback", "--backend", "exec", "--kind", "other", "--task", good, worker="agy")
+            self.assertEqual((data["worker"], data["status"]), ("codex", "ok"))
+            self.assertIn("agy executable not found", data["fallback_reason"])
 
     def test_agy_stuck_only_after_silence(self):
         body = """
