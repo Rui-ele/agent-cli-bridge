@@ -652,6 +652,18 @@ Path(sys.argv[sys.argv.index("-o")+1]).write_text(json.dumps(""" + repr(ANSWER) 
         self.assertEqual(gaps("前提（已核实）：测试全过。"), ["「已核实」附出处"])
         self.assertEqual(gaps("前提（已核实）：测试全过（`npm test` 466 passed）。"), [])
         self.assertEqual(gaps("前提：\n- 已核实：字段名在 schema.json 里。\n- 推测：旧实现还在用。"), [])
+        # A label in the heading covers the items below it; each item is judged on its own.
+        self.assertEqual(cc.brief_gaps(base + "## 前提（已核实）\n- 测试通过（见 CI 日志）\n",
+                                       "codex", "ro", "other", []), [])
+        self.assertEqual(gaps("前提：\n- 已核实：A（见日志）\n- 已核实：B\n- C"),
+                         ["前提分「已核实」和「推测」", "「已核实」附出处"])
+        self.assertEqual(gaps("前提：\n- 已核实：A（见日志）\n- 已核实：B 在\n  `x.py:3`\n- 推测：C"), [])
+        self.assertEqual(gaps("前提（已核实）：数据为空。"), ["「已核实」附出处"])
+        # "- 问题：" inside a section is content, not a new section.
+        self.assertEqual(cc.brief_gaps("目标：\n- 问题：定位失败原因。\n验证：b\n前提：无\n交付：3 条",
+                                       "codex", "ro", "other", []), [])
+        review = "目标：a\n检查维度：b\n前提：无\n交付：必须先修 3 条，最后列出未核查的部分。"
+        self.assertEqual(cc.brief_gaps(review, "codex", "ro", "review", []), [])
 
     def test_brief_check_blocks_before_dispatch(self):
         good = "目标：读 README。\n前提：无。\n验证：三句话都能在 README 里找到依据。\n交付：三句话，不超过 100 字。"
@@ -666,7 +678,13 @@ Path(sys.argv[sys.argv.index("-o")+1]).write_text(json.dumps(""" + repr(ANSWER) 
             self.assertIn("## 写任务说明", (d / "report.md").read_text())
             d, data = self.run_task("--dry-run", "--kind", "other", expected=1)
             self.assertEqual(data["summary"][0], "task_brief_incomplete: 目标、交付、前提、验证")
-            self.assertIn("report_path", data["summary"][1])
+            self.assertEqual(data["summary"][1:], [
+                "缺「目标」：一两句，交付物是什么、给谁用。",
+                "缺「交付」：格式和可检查的上限（字数、条数），结论先行。不写「尽量简短」。",
+                "缺「前提」：分「已核实」（附出处）和「推测」。没把握的放推测，不写成事实；接单方往往照着错误的前提做下去。",
+                "缺「验证」：一条能运行的测试或检查命令；非代码写判定标准（怎样算做完、做对）。",
+                "完整模板见 report_path，补齐后重派"])
+            self.assertIn("缺「前提」", self.receipt)
             report = (d / "report.md").read_text()
             self.assertIn("- **前提**：分「已核实」（附出处）和「推测」", report)
             self.assertIn("## 写任务说明\n- **目标**：一两句。", report)
@@ -678,6 +696,18 @@ Path(sys.argv[sys.argv.index("-o")+1]).write_text(json.dumps(""" + repr(ANSWER) 
             self.assertEqual(data["status"], "dry_run")
         d, data = self.run_task("--dry-run")
         self.assertEqual(data["status"], "dry_run")
+
+    def test_brief_report_without_installed_skill(self):
+        with patch.dict(os.environ, {"CC_DELEGATE_BRIEF_CHECK": "1"}):
+            d, data = self.run_task("--dry-run", "--kind", "other", expected=1)
+        self.assertEqual(data["summary"][-1],
+                         "规则见 report_path，完整模板在 delegate 技能「写任务说明」一节；补齐后重派")
+        with patch.dict(os.environ, {"CC_DELEGATE_BRIEF_CHECK": "1"}):
+            d, data = self.run_task("--dry-run", "--kind", "review", "--include", "a.md", expected=1)
+        # Eight gaps: six rules inline, the rest only in report.md, and the receipt still fits.
+        self.assertEqual(len(data["summary"]), 8)
+        self.assertTrue(data["summary"][-1].startswith("其余缺项、"))
+        self.assertNotIn("完整模板", (d / "report.md").read_text())
 
     def test_session_selection_and_window(self):
         name = cc.re.sub(r"[^a-zA-Z0-9]", "-", str(self.project))

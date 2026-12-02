@@ -437,12 +437,21 @@ class Piece:
 BRIEF_SECTIONS = {"目标": ("目标",), "范围和输入": ("范围和输入", "范围", "输入"), "前提": ("前提",),
                   "约束": ("约束",), "验证": ("验证", "判定标准"), "交付": ("交付",),
                   "检查维度": ("检查维度", "比较基线"),
-                  # Not required here, but they end the section before them.
+                  # Not required here, but as Markdown headings they end the section before them.
                   "其他": ("问题", "用途", "什么算查够", "查够", "每条给出处", "背景", "另请留意", "说明")}
+
+
+def _heading(names, prefix):
+    return (r"^\s*" + prefix + r"(?:\*\*)?(" + "|".join(sorted(names, key=len, reverse=True))
+            + r")(?:\*\*)?\s*(?:[（(][^）)\n]*[）)])?\s*(?:\*\*)?\s*(?:[：:]|$)")
+
+
+# Skeleton sections may be written as list labels too; the optional names only count as
+# Markdown headings, since "- 问题：…" inside a section is ordinary content.
 BRIEF_HEADING = re.compile(
-    r"^\s*(?:#{1,6}\s*|[-*+]\s+|\d+[.、]\s*)?(?:\*\*)?(" + "|".join(
-        sorted({a for names in BRIEF_SECTIONS.values() for a in names}, key=len, reverse=True))
-    + r")(?:\*\*)?\s*(?:[（(][^）)\n]*[）)])?\s*(?:\*\*)?\s*(?:[：:]|$)", re.M)
+    _heading({a for k, names in BRIEF_SECTIONS.items() if k != "其他" for a in names},
+             r"(?:#{1,6}\s*|[-*+]\s+|\d+[.、]\s*)?")
+    + "|" + _heading(BRIEF_SECTIONS["其他"], r"#{1,6}\s*"), re.M)
 
 
 def brief_sections(task, headings=False):
@@ -450,7 +459,8 @@ def brief_sections(task, headings=False):
     where a qualifier such as 前提（已核实） lives."""
     found, matches = {}, list(BRIEF_HEADING.finditer(task))
     for i, match in enumerate(matches):
-        name = next(k for k, names in BRIEF_SECTIONS.items() if match.group(1) in names)
+        label = match.group(1) or match.group(2)
+        name = next(k for k, names in BRIEF_SECTIONS.items() if label in names)
         end = matches[i + 1].start() if i + 1 < len(matches) else len(task)
         found[name] = found.get(name, "") + task[match.start() if headings else match.end():end]
     return found
@@ -482,13 +492,60 @@ BRIEF_REMINDERS = {
     "code": "写目标、约束和验证，不写实现步骤；已经定了的做法才写，并标「已定」。",
     "agy": "给 agy 一次只派一件事。",
 }
-SOURCE_HINT = re.compile(r"出处|来源|见|据|`|https?://|:\d+|第\s*\d+\s*行|§|\.\w{1,5}\b|日志|命令|运行|实测|跑")
+# Traces of how a premise was checked. Single characters like 据 also occur in ordinary
+# words (数据), so only whole markers count.
+SOURCE_HINT = re.compile(r"出处|来源|依据|根据|(?<![意看遇听])见|`|https?://|\w:\d+|第\s*\d+\s*行|§|"
+                         r"\.(?:md|py|ts|tsx|js|json|txt|log|docx|xlsx|pdf|yml|yaml|toml|sql)\b|"
+                         r"日志|命令|运行|实测|跑了|截图|原文|commit|提交")
+LIST_ITEM = re.compile(r"^\s*(?:[-*+]\s+|\d+[.、)]\s*)")
+
+
+# Receipts stay within 15 lines; a blocked one has six fixed rows plus the reason and a pointer.
+BRIEF_RULES_INLINE = 6
 
 
 class BriefIncomplete(Blocked):
-    def __init__(self, reason, detail):
+    """Carries the rules into the receipt itself: a writer who reads only the terminal
+    output still sees what each missing item asks for."""
+
+    def __init__(self, reason, detail, gaps=()):
         super().__init__(reason)
         self.detail = detail
+        shown = list(gaps)[:BRIEF_RULES_INLINE]
+        self.lines = [f"缺「{gap}」：{BRIEF_RULES[gap]}" for gap in shown]
+        rest = "其余缺项、" if len(gaps) > len(shown) else ""
+        self.lines.append(f"{rest}完整模板见 report_path，补齐后重派" if "## 写任务说明" in detail
+                          else f"{rest}规则见 report_path，完整模板在 delegate 技能「写任务说明」一节；补齐后重派")
+
+
+def premise_gaps(section):
+    """Judge each premise on its own: one sourced item must not cover for the rest.
+
+    A label in the heading (前提（已核实）) applies to every item below it; list items and
+    their continuation lines form one item each.
+    """
+    lines = section.splitlines()
+    heading, body = lines[0], lines[1:]
+    qualifier = re.search(r"[（(]([^）)]*)[）)]", heading.split("前提", 1)[1])
+    default = qualifier.group(1) if qualifier else ""
+    first = re.split(r"[：:]", heading, maxsplit=1)
+    items = [first[1]] if len(first) > 1 and first[1].strip() else []
+    for line in body:
+        if not line.strip():
+            continue
+        if LIST_ITEM.match(line) or not items:
+            items.append(line)
+        else:
+            items[-1] += "\n" + line
+    unlabelled = unsourced = False
+    for item in items:
+        speculative = "推测" in item or ("推测" in default and "已核实" not in item)
+        verified = not speculative and ("已核实" in item or "已核实" in default)
+        if not speculative and not verified:
+            unlabelled = True
+        elif verified and not SOURCE_HINT.search(item.replace("已核实", "")):
+            unsourced = True
+    return (["前提分「已核实」和「推测」"] if unlabelled else []) + (["「已核实」附出处"] if unsourced else [])
 
 
 def brief_gaps(task, to, mode, kind, includes):
@@ -517,16 +574,11 @@ def brief_gaps(task, to, mode, kind, includes):
         gaps.append("交付里的可检查上限（字数或条数）")
     premise = sections.get("前提", "").strip()
     if premise and not re.fullmatch(r"无[。.]?", premise):
-        premise = brief_sections(task, headings=True)["前提"]
-        if "已核实" not in premise and "推测" not in premise:
-            gaps.append("前提分「已核实」和「推测」")
-        verified = [line for line in premise.splitlines() if "已核实" in line]
-        if verified and not any(SOURCE_HINT.search(line.split("已核实", 1)[1]) for line in verified):
-            gaps.append("「已核实」附出处")
+        gaps += premise_gaps(brief_sections(task, headings=True)["前提"])
     if kind == "review":
         if not re.search(r"必须先?修", task):
             gaps.append("「必须先修 / 建议」两级")
-        if not re.search(r"没检查到|未检查|没有检查|没查到", task):
+        if not re.search(r"(?:没|未|没有)(?:检查|核查|查|审)到?的?部分|没检查到|没查到", task):
             gaps.append("列出没检查到的部分")
     if kind == "research":
         if "查够" not in task:
@@ -572,7 +624,7 @@ def check_brief(args, task):
                               + (f"\n{section}\n" if section else ""))
     gaps = brief_gaps(task, args.to, args.mode, kind, args.include)
     if gaps:
-        raise BriefIncomplete("task_brief_incomplete: " + "、".join(gaps), brief_report(gaps, args.to, kind))
+        raise BriefIncomplete("task_brief_incomplete: " + "、".join(gaps), brief_report(gaps, args.to, kind), gaps)
 
 
 def package(task, messages, includes, tier, mode, size, caller="claude", workspace=None):
@@ -3066,7 +3118,7 @@ def run(args, driver, quiet=False):
             reply["summary"] = [meta["reason"]]
             if isinstance(error, BriefIncomplete):
                 reply["report_markdown"] = error.detail
-                reply["summary"].append("每一项的规则和完整模板见 report_path，补齐后重派")
+                reply["summary"] += error.lines
         finish()
         if meta.get("group_cleanup_confirmed") is False:
             reply["uncertainties"].append("group_cleanup_unconfirmed")
