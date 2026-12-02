@@ -643,6 +643,15 @@ Path(sys.argv[sys.argv.index("-o")+1]).write_text(json.dumps(""" + repr(ANSWER) 
                          {"目标", "前提", "交付", "约束"})
         self.assertIn("约束", cc.brief_gaps("目标：a\n约束：\n验证：b\n交付：3 条", "codex", "write", "code", []))
 
+    def test_brief_blank_lines_between_sections(self):
+        # Blank lines before headings once pulled the premise section onto an empty line
+        # and crashed the check.
+        for task in ("## 目标\na\n\n## 前提\n- 已核实（见 a.py:3）：x\n- 推测：y\n\n## 验证\nb\n\n## 交付\n3 条\n",
+                     "目标：a\n\n\n前提：\n已核实（命令 git log 的输出）：x\n推测（未查）：y\n\n验证：b\n\n交付：3 条\n"):
+            self.assertIn("前提", cc.brief_sections(task, headings=True)["前提"].splitlines()[0])
+            self.assertEqual(cc.brief_gaps(task, "codex", "ro", "other", []), [])
+        self.assertEqual(cc.brief_sections("## 前提\n（已核实）x\n")["前提"], "\n（已核实）x\n")
+
     def test_brief_premises_are_labelled_and_sourced(self):
         base = "目标：a\n验证：b\n交付：3 条\n"
         gaps = lambda premise: cc.brief_gaps(base + premise, "codex", "ro", "other", [])

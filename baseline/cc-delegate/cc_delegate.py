@@ -441,17 +441,19 @@ BRIEF_SECTIONS = {"目标": ("目标",), "范围和输入": ("范围和输入", 
                   "其他": ("问题", "用途", "什么算查够", "查够", "每条给出处", "背景", "另请留意", "说明")}
 
 
+# Blanks are [ \t], not \s: \s crosses newlines, so a blank line before a heading pulled the
+# section start onto the empty line and the heading text out of the section's first line.
 def _heading(names, prefix):
-    return (r"^\s*" + prefix + r"(?:\*\*)?(" + "|".join(sorted(names, key=len, reverse=True))
-            + r")(?:\*\*)?\s*(?:[（(][^）)\n]*[）)])?\s*(?:\*\*)?\s*(?:[：:]|$)")
+    return (r"^[ \t]*" + prefix + r"(?:\*\*)?(" + "|".join(sorted(names, key=len, reverse=True))
+            + r")(?:\*\*)?[ \t]*(?:[（(][^）)\n]*[）)])?[ \t]*(?:\*\*)?[ \t]*(?:[：:]|$)")
 
 
 # Skeleton sections may be written as list labels too; the optional names only count as
 # Markdown headings, since "- 问题：…" inside a section is ordinary content.
 BRIEF_HEADING = re.compile(
     _heading({a for k, names in BRIEF_SECTIONS.items() if k != "其他" for a in names},
-             r"(?:#{1,6}\s*|[-*+]\s+|\d+[.、]\s*)?")
-    + "|" + _heading(BRIEF_SECTIONS["其他"], r"#{1,6}\s*"), re.M)
+             r"(?:#{1,6}[ \t]*|[-*+][ \t]+|\d+[.、][ \t]*)?")
+    + "|" + _heading(BRIEF_SECTIONS["其他"], r"#{1,6}[ \t]*"), re.M)
 
 
 def brief_sections(task, headings=False):
@@ -526,7 +528,7 @@ def premise_gaps(section):
     """
     lines = section.splitlines()
     heading, body = lines[0], lines[1:]
-    qualifier = re.search(r"[（(]([^）)]*)[）)]", heading.split("前提", 1)[1])
+    qualifier = re.search(r"[（(]([^）)]*)[）)]", heading.partition("前提")[2])
     default = qualifier.group(1) if qualifier else ""
     first = re.split(r"[：:]", heading, maxsplit=1)
     items = [first[1]] if len(first) > 1 and first[1].strip() else []
