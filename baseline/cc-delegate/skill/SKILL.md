@@ -45,7 +45,7 @@ python3 ~/.claude/tools/cc-delegate/cc_delegate.py run --to codex|agy|claude --m
 - **验证**：一条能运行的测试或检查命令；非代码写判定标准。
 - **交付**：格式和可检查的上限（字数、条数），结论先行。不写「尽量简短」。
 - 停止规则不用写：脚本的固定规则头已经带了「小歧义自行假设并注明；前提与证据冲突且影响做法或范围时返回 blocked，summary 第一条写明冲突」。
-- 设了 `CC_DELEGATE_BRIEF_CHECK=1` 时，派活要带 `--kind code|review|research|other`，脚本按这套骨架核对：缺了该有的节就返回 blocked，不派出去，summary 列出缺什么。它只查各节在不在，写得好不好仍靠写的人。
+- 设了 `CC_DELEGATE_BRIEF_CHECK=1` 时，派活要带 `--kind code|review|research|other`，脚本按这套骨架核对：缺了该有的节，或前提没标「已核实 / 推测」、已核实的没写出处、审阅没要求列出没检查到的部分，就返回 blocked、不派出去；回执逐项写出缺什么和对应的规则，report.md 附完整模板。它只查文字上看得出的东西，写得好不好仍靠写的人。
 
 按类型：
 - 写代码：写目标、约束和验证，不写实现步骤；已经定了的做法才写，并标「已定」。

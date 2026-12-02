@@ -627,11 +627,12 @@ Path(sys.argv[sys.argv.index("-o")+1]).write_text(json.dumps(""" + repr(ANSWER) 
     def test_brief_gaps_follow_skill_skeleton(self):
         review = ("目标：审阅 PR，给所有者合并前参考。\n范围和输入：pr.diff。\n"
                   "前提（已核实）：CI 失败与代码无关（见 Actions 日志）。\n检查维度：正确性、回归。\n"
-                  "交付：分「必须先修 / 建议」，不超过 600 字，每条注明依据。\n")
+                  "交付：分「必须先修 / 建议」，不超过 600 字，每条注明依据；最后列出没检查到的部分。\n")
         self.assertEqual(cc.brief_gaps(review, "codex", "ro", "review", ["pr.diff"]), [])
         self.assertEqual(cc.brief_gaps(review, "agy", "ro", "review", ["pr.diff"]), [])
         self.assertEqual(cc.brief_gaps("审阅一下这个 PR，尽量简短。", "codex", "ro", "review", ["pr.diff"]),
-                         ["目标", "交付", "范围和输入", "前提", "检查维度", "「必须先修 / 建议」两级"])
+                         ["目标", "交付", "范围和输入", "前提", "检查维度", "「必须先修 / 建议」两级",
+                          "列出没检查到的部分"])
         self.assertEqual(cc.brief_gaps("## 目标\n改文档\n## 交付\n尽量简短", "agy", "write", "other", []),
                          ["约束", "验证", "交付里的可检查上限（字数或条数）", "每条结论注明依据"])
         research = "目标：查外部做法。\n## 问题\n1. 有哪些框架\n## 交付\n不超过 2500 字。\n"
@@ -642,19 +643,73 @@ Path(sys.argv[sys.argv.index("-o")+1]).write_text(json.dumps(""" + repr(ANSWER) 
                          {"目标", "前提", "交付", "约束"})
         self.assertIn("约束", cc.brief_gaps("目标：a\n约束：\n验证：b\n交付：3 条", "codex", "write", "code", []))
 
+    def test_brief_premises_are_labelled_and_sourced(self):
+        base = "目标：a\n验证：b\n交付：3 条\n"
+        gaps = lambda premise: cc.brief_gaps(base + premise, "codex", "ro", "other", [])
+        self.assertEqual(gaps("前提：以原文为准。"), ["前提分「已核实」和「推测」"])
+        self.assertEqual(gaps("前提：无。"), [])
+        self.assertEqual(gaps("前提（推测）：调研稿可能有误。"), [])
+        self.assertEqual(gaps("前提（已核实）：测试全过。"), ["「已核实」附出处"])
+        self.assertEqual(gaps("前提（已核实）：测试全过（`npm test` 466 passed）。"), [])
+        self.assertEqual(gaps("前提：\n- 已核实：字段名在 schema.json 里。\n- 推测：旧实现还在用。"), [])
+        # A label in the heading covers the items below it; each item is judged on its own.
+        self.assertEqual(cc.brief_gaps(base + "## 前提（已核实）\n- 测试通过（见 CI 日志）\n",
+                                       "codex", "ro", "other", []), [])
+        self.assertEqual(gaps("前提：\n- 已核实：A（见日志）\n- 已核实：B\n- C"),
+                         ["前提分「已核实」和「推测」", "「已核实」附出处"])
+        self.assertEqual(gaps("前提：\n- 已核实：A（见日志）\n- 已核实：B 在\n  `x.py:3`\n- 推测：C"), [])
+        self.assertEqual(gaps("前提（已核实）：数据为空。"), ["「已核实」附出处"])
+        # "- 问题：" inside a section is content, not a new section.
+        self.assertEqual(cc.brief_gaps("目标：\n- 问题：定位失败原因。\n验证：b\n前提：无\n交付：3 条",
+                                       "codex", "ro", "other", []), [])
+        review = "目标：a\n检查维度：b\n前提：无\n交付：必须先修 3 条，最后列出未核查的部分。"
+        self.assertEqual(cc.brief_gaps(review, "codex", "ro", "review", []), [])
+
     def test_brief_check_blocks_before_dispatch(self):
-        good = "目标：读 README。\n前提：无。\n交付：三句话，不超过 100 字。"
+        good = "目标：读 README。\n前提：无。\n验证：三句话都能在 README 里找到依据。\n交付：三句话，不超过 100 字。"
+        skill = cc.home() / "skills" / "delegate" / "SKILL.md"
+        skill.parent.mkdir(parents=True)
+        skill.write_text("# x\n## 写任务说明\n- **目标**：一两句。\n## 读回结果\n别的\n", encoding="utf-8")
         with patch.dict(os.environ, {"CC_DELEGATE_BRIEF_CHECK": "1"}):
             d, data = self.run_task("--dry-run", expected=1)
             self.assertEqual(data["status"], "blocked")
             self.assertIn("task_brief_kind_missing", data["summary"][0])
             self.assertFalse((d / "package.md").exists())
+            self.assertIn("## 写任务说明", (d / "report.md").read_text())
             d, data = self.run_task("--dry-run", "--kind", "other", expected=1)
-            self.assertEqual(data["summary"][0], "task_brief_incomplete: 目标、交付、前提")
+            self.assertEqual(data["summary"][0], "task_brief_incomplete: 目标、交付、前提、验证")
+            self.assertEqual(data["summary"][1:], [
+                "缺「目标」：一两句，交付物是什么、给谁用。",
+                "缺「交付」：格式和可检查的上限（字数、条数），结论先行。不写「尽量简短」。",
+                "缺「前提」：分「已核实」（附出处）和「推测」。没把握的放推测，不写成事实；接单方往往照着错误的前提做下去。",
+                "缺「验证」：一条能运行的测试或检查命令；非代码写判定标准（怎样算做完、做对）。",
+                "完整模板见 report_path，补齐后重派"])
+            self.assertIn("缺「前提」", self.receipt)
+            report = (d / "report.md").read_text()
+            self.assertIn("- **前提**：分「已核实」（附出处）和「推测」", report)
+            self.assertIn("## 写任务说明\n- **目标**：一两句。", report)
+            self.assertNotIn("读回结果", report)
+            d, data = self.run_task("--dry-run", "--kind", "review", "--to", "agy", expected=1, worker="agy")
+            self.assertIn("另请留意", (d / "report.md").read_text())
+            self.assertIn("一次只派一件事", (d / "report.md").read_text())
             d, data = self.run_task("--dry-run", "--kind", "other", "--task", good)
             self.assertEqual(data["status"], "dry_run")
         d, data = self.run_task("--dry-run")
         self.assertEqual(data["status"], "dry_run")
+
+    def test_brief_report_without_installed_skill(self):
+        with patch.dict(os.environ, {"CC_DELEGATE_BRIEF_CHECK": "1"}):
+            d, data = self.run_task("--dry-run", "--kind", "other", expected=1)
+        self.assertEqual(data["summary"][-1],
+                         "规则见 report_path，完整模板在 delegate 技能「写任务说明」一节；补齐后重派")
+        with patch.dict(os.environ, {"CC_DELEGATE_BRIEF_CHECK": "1"}):
+            d, data = self.run_task("--dry-run", "--kind", "review", "--include", "a.md", expected=1)
+        # Eight gaps: six rules inline, the rest only in report.md, and the receipt still fits.
+        self.assertEqual(len(data["summary"]), 8)
+        self.assertTrue(data["summary"][-1].startswith("其余缺项、"))
+        self.assertTrue(any(line.startswith("缺「必须先修 / 建议」两级：") for line in data["summary"]))
+
+        self.assertNotIn("完整模板", (d / "report.md").read_text())
 
     def test_session_selection_and_window(self):
         name = cc.re.sub(r"[^a-zA-Z0-9]", "-", str(self.project))
