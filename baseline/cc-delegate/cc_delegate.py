@@ -512,7 +512,7 @@ class BriefIncomplete(Blocked):
         super().__init__(reason)
         self.detail = detail
         shown = list(gaps)[:BRIEF_RULES_INLINE]
-        self.lines = [f"缺「{gap}」：{BRIEF_RULES[gap]}" for gap in shown]
+        self.lines = [(f"缺{gap}" if "「" in gap else f"缺「{gap}」") + f"：{BRIEF_RULES[gap]}" for gap in shown]
         rest = "其余缺项、" if len(gaps) > len(shown) else ""
         self.lines.append(f"{rest}完整模板见 report_path，补齐后重派" if "## 写任务说明" in detail
                           else f"{rest}规则见 report_path，完整模板在 delegate 技能「写任务说明」一节；补齐后重派")

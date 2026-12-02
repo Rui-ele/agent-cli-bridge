@@ -707,6 +707,8 @@ Path(sys.argv[sys.argv.index("-o")+1]).write_text(json.dumps(""" + repr(ANSWER) 
         # Eight gaps: six rules inline, the rest only in report.md, and the receipt still fits.
         self.assertEqual(len(data["summary"]), 8)
         self.assertTrue(data["summary"][-1].startswith("其余缺项、"))
+        self.assertTrue(any(line.startswith("缺「必须先修 / 建议」两级：") for line in data["summary"]))
+
         self.assertNotIn("完整模板", (d / "report.md").read_text())
 
     def test_session_selection_and_window(self):
