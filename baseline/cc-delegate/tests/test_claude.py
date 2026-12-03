@@ -125,16 +125,19 @@ class ClaudeCase(unittest.TestCase):
     def test_codex_caller_without_transcript(self):
         self.args = ["run", "--caller", "codex", "--to", "claude", "--backend", "print", "--model", "fixture",
                      "--project-dir", str(self.project), "--task", "fixture task"]
+        cc.rules_dir().mkdir()
+        (cc.rules_dir() / "base.md").write_text("shared instructions")
         with patch.object(cc, "session_path", side_effect=AssertionError("unexpected Claude transcript")), \
                 patch.object(cc, "codex_session_path", side_effect=AssertionError("unexpected Codex transcript")):
             d, meta = self.run_task()
             self.assertEqual((meta["caller"], meta["status"], meta["cc_session"]), ("codex", "ok", None))
             self.assertIn("Codex", json.loads(self.trace.read_text())["stdin"])
+            self.assertIn("shared instructions", json.loads(self.trace.read_text())["stdin"])
             with contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(cc.main(["mark", d.name, "--outcome", "accepted"]), 0)
-        self.assertEqual([(r["caller"], r["event"], r["cc_cost_after"])
+        self.assertEqual([(r["caller"], r["event"], r["cc_cost_after"], r["rules"])
                           for r in cc.records(cc.home() / "delegate-log.jsonl")],
-                         [("codex", "run", None), ("codex", "mark", None)])
+                         [("codex", "run", None, "base"), ("codex", "mark", None, "base")])
 
     def test_write(self):
         cc.git(self.project, "init", "-q")

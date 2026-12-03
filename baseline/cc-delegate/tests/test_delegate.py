@@ -256,11 +256,12 @@ class DelegateCase(unittest.TestCase):
         path.write_text(f"#!{sys.executable}\nimport json, os, sys, time\nfrom pathlib import Path\n" + code)
         path.chmod(0o700)
 
-    def run_task(self, *args, worker="codex", expected=0):
+    def run_task(self, *args, worker="codex", caller="claude", expected=0):
         buf = io.StringIO()
+        session = ["--cc-session", str(self.session)] if caller == "claude" else []
         with contextlib.redirect_stdout(buf):
-            code = cc.main(["run", "--to", worker, "--model", "synthetic", "--cc-session",
-                            str(self.session), "--project-dir", str(self.project), "--task", "验收", *args])
+            code = cc.main(["run", "--to", worker, "--model", "synthetic", "--caller", caller,
+                            *session, "--project-dir", str(self.project), "--task", "验收", *args])
         self.assertEqual(expected, code, buf.getvalue())
         lines = buf.getvalue().splitlines()
         self.receipt = buf.getvalue()
@@ -268,6 +269,136 @@ class DelegateCase(unittest.TestCase):
         d = Path(json.loads(lines[-1].split("=", 1)[1]))
         self.assertTrue(d.is_relative_to(self.root))
         return d, json.loads((d / "result.json").read_text())
+
+    def test_rules_absent(self):
+        expected = cc.HEADER.format(sender="Claude Code（CC）") + "\n执行模式：ro\n\n## 当前任务\n验收"
+        for directory_exists in (False, True):
+            if directory_exists:
+                cc.rules_dir().mkdir()
+                (cc.rules_dir() / "review.md").write_text("unrelated")
+            d, meta = self.run_task("--dry-run", "--kind", "code")
+            self.assertEqual((d / "package.md").read_text(), expected)
+            self.assertNotIn("rules", meta)
+            self.assertNotIn("rules=", self.receipt)
+            self.assertNotIn("rules", list(cc.records(cc.home() / "delegate-log.jsonl"))[-1])
+
+    def test_base_and_resume(self):
+        os.environ.pop("CC_DELEGATE_RULES_DIR")
+        directory = self.profile / ".agent-rules"
+        directory.mkdir()
+        (directory / "base.md").write_text("base instructions")
+        d, meta = self.run_task("--dry-run")
+        self.assertEqual(meta["rules"], "base")
+        self.assertIn("base instructions", (d / "package.md").read_text())
+        d, meta = self.run_task("--dry-run", "--resume", "session")
+        self.assertNotIn("base instructions", (d / "package.md").read_text())
+        self.assertNotIn("rules", meta)
+        self.assertNotIn("rules=", self.receipt)
+
+    def test_kind_package(self):
+        directory = cc.rules_dir()
+        directory.mkdir()
+        (directory / "base.md").write_text("first rule")
+        rule = "一" * 6663 + "\n" + "last line!"
+        self.assertEqual(len(rule.encode()), 20000)
+        (directory / "code.md").write_text(rule)
+        (self.project / "context.md").write_text("included text")
+        for caller in ("claude", "codex"):
+            d, meta = self.run_task("--dry-run", "--kind", "code", "--include", "context.md", caller=caller)
+            prompt = (d / "package.md").read_text()
+            positions = [prompt.index(s) for s in ("执行模式", "first rule", rule, "included text", "## 当前任务")]
+            self.assertEqual(positions, sorted(positions))
+            self.assertEqual(meta["rules"], "base,code")
+            self.assertIn('rules="base,code"', self.receipt)
+            self.assertEqual(list(cc.records(cc.home() / "delegate-log.jsonl"))[-1]["rules"], "base,code")
+
+    def test_custom_kind(self):
+        directory = cc.rules_dir()
+        directory.mkdir()
+        (directory / "edit-2.md").write_text("edit rule\npassword=fake-example")
+        task = "目标：校对。\n前提：无。\n交付：最多 2 条。"
+        with patch.dict(os.environ, CC_DELEGATE_BRIEF_CHECK="1"):
+            _, meta = self.run_task("--dry-run", "--kind", "edit-2", "--task", task, expected=1)
+            self.assertEqual(meta["reason"], "task_brief_incomplete: 验证")
+            d, meta = self.run_task("--dry-run", "--kind", "edit-2", "--task", task + "\n验证：复核原文。")
+        self.assertEqual((meta["rules"], meta["redactions"]), ("edit-2", 1))
+        prompt = (d / "package.md").read_text()
+        self.assertIn("edit rule\n[REDACTED]", prompt)
+        self.assertNotIn("fake-example", prompt)
+
+    def test_invalid_kind(self):
+        directory = cc.rules_dir()
+        directory.mkdir()
+        for name in ("base", "edit-2", "BAD"):
+            (directory / f"{name}.md").touch()
+        for value in ("missing", "../edit-2", "BAD", "base"):
+            with self.subTest(value=value):
+                error = io.StringIO()
+                with contextlib.redirect_stderr(error), self.assertRaises(SystemExit):
+                    self.run_task("--dry-run", "--kind", value)
+                self.assertIn("available kinds: code, review, research, other, edit-2", error.getvalue())
+
+    def test_unsafe_rule(self):
+        directory = cc.rules_dir()
+        directory.mkdir()
+        path = directory / "custom.md"
+        real_open = os.open
+
+        def open_without_rule_access(selected, *args, **kwargs):
+            if selected == path:
+                raise PermissionError("fixture denies rule access")
+            return real_open(selected, *args, **kwargs)
+
+        for case in ("symlink", "directory", "fifo", "oversize", "unreadable"):
+            with self.subTest(case=case):
+                if case == "symlink":
+                    path.symlink_to(self.root / "missing")
+                elif case == "directory":
+                    path.mkdir()
+                elif case == "fifo":
+                    os.mkfifo(path)
+                elif case == "oversize":
+                    path.write_bytes(b"x" * 20001)
+                else:
+                    path.touch()
+                with (patch.object(os, "open", open_without_rule_access) if case == "unreadable"
+                      else contextlib.nullcontext()):
+                    d, meta = self.run_task("--dry-run", "--kind", "custom", expected=1)
+                self.assertEqual(meta["status"], "blocked")
+                self.assertIn("custom.md", meta["reason"])
+                if case == "oversize":
+                    self.assertIn("20000", meta["reason"])
+                self.assertFalse((d / "package.md").exists())
+                if case == "directory":
+                    path.rmdir()
+                else:
+                    path.unlink()
+
+    def test_fallback_rules(self):
+        directory = cc.rules_dir()
+        directory.mkdir()
+        (directory / "base.md").write_text("original rule")
+        self.worker("agy", "assert 'original rule' in sys.stdin.read()\n"
+                    "(Path(os.environ['CC_DELEGATE_RULES_DIR']) / 'base.md').write_text('new rule')\nsys.exit(3)")
+        self.worker("codex", "assert 'original rule' in sys.stdin.read()\n"
+                    f"Path(sys.argv[sys.argv.index('-o')+1]).write_text(json.dumps({ANSWER!r}))")
+        d, meta = self.run_task("--fallback", worker="agy")
+        self.assertEqual((directory / "base.md").read_text(), "new rule")
+        self.assertEqual((meta["worker"], meta["status"]), ("codex", "ok"))
+        for attempt in (d, d.parent / meta["fallback_from"]):
+            self.assertIn("original rule", (attempt / "package.md").read_text())
+            self.assertEqual(json.loads((attempt / "result.json").read_text())["rules"], "base")
+
+    def test_rules_receipt_limit(self):
+        data = dict(rules="base", summary=[str(i) for i in range(8)], fallback_from="first",
+                    workspace="files", file_changes=dict(added=[], modified=[], deleted=[]))
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            cc.receipt(data)
+        self.assertLessEqual(len(output.getvalue().splitlines()), 15)
+        self.assertIn('rules="base"', output.getvalue())
+        for item in data["summary"]:
+            self.assertIn(f'summary="{item}"', output.getvalue())
 
     def test_daemon_readonly_receipt_and_events(self):
         self.worker("codex", "sys.exit(19)")
