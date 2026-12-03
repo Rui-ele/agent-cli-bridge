@@ -455,16 +455,20 @@ def _heading(names, prefix):
 
 # Skeleton sections may be written as list labels too; the optional names only count as
 # Markdown headings, since "- 问题：…" inside a section is ordinary content.
+# The last alternative ends a section at an unknown Markdown heading without capturing a label.
 BRIEF_HEADING = re.compile(
     _heading({a for k, names in BRIEF_SECTIONS.items() if k != "其他" for a in names},
              rf"(?:#{{1,6}}{INLINE_SPACE}*|[-*+]{INLINE_SPACE}+|\d+[.、]{INLINE_SPACE}*)?")
-    + "|" + _heading(BRIEF_SECTIONS["其他"], rf"#{{1,6}}{INLINE_SPACE}*"), re.M)
+    + "|" + _heading(BRIEF_SECTIONS["其他"], rf"#{{1,6}}{INLINE_SPACE}*")
+    + rf"|^{INLINE_SPACE}*#{{1,6}}(?={INLINE_SPACE}|\r?$)", re.M)
 
 
 def _brief_section_parts(task):
     matches = list(BRIEF_HEADING.finditer(task))
     for i, match in enumerate(matches):
         label = match.group(1) or match.group(2)
+        if label is None:
+            continue
         name = next(k for k, names in BRIEF_SECTIONS.items() if label in names)
         end = matches[i + 1].start() if i + 1 < len(matches) else len(task)
         yield name, match.group(), task[match.end():end]
@@ -486,7 +490,7 @@ BRIEF_RULES = {
     "范围和输入": "相关文件、要审的材料、上一轮报告，用 --include 传，不贴进正文。",
     "前提": "分「已核实」（附出处）和「推测」。没把握的放推测，不写成事实；接单方往往照着错误的前提做下去。",
     "前提分「已核实」和「推测」": "每条前提标明是已核实还是推测；确实没有前提时写「前提：无」。",
-    "「已核实」附出处": "已核实的前提写明怎么核实的：文件和行号、命令和结果、链接或日志。",
+    "「已核实」附出处": "已核实的前提写明怎么核实的：文件和行号、命令和结果、链接或日志。例：「已核实（出处：a.py:12）：……」；说不出出处的改标「推测：……」。",
     "约束": "要保留的行为和不能弄坏的东西（写代码必填）。用平实的条件句，不堆「必须」「绝对」。",
     "验证": "一条能运行的测试或检查命令；非代码写判定标准（怎样算做完、做对）。",
     "检查维度": "给比较基线和检查维度（正确性、回归、测试缺口）。",
