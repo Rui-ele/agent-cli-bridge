@@ -53,7 +53,7 @@ projects.json       各项目的信息，可选
 
 - 每个 `kinds/<名>.md` 固定两节：`## 执行规则`（给干活的，约 40 行以内，整段进任务包）和 `## 调度流程`（给调度方：谁写、谁审、怎样验收）。脚本按这两个确切的二级标题切，里面可以再用三级标题。
 - 流程文件只写角色（作者、反方审、核实者），哪个模型担任哪个角色仍由模型分工表决定。换订阅或换主力模型只改分工表。
-- 技能不当正本：只有加载它的那家工具能读，且按需加载。任务说明模板暂时留在 delegate 技能里不搬，因为脚本的拦截回执直接从那里取，搬走会让回执指向不存在的章节；要搬就和脚本一起改。
+- 技能不当正本：它按需加载，模型不一定会去读。（初稿写「只有一家工具能读」不准确：`SKILL.md` 是跨工具的公开格式，见「现成方案」一节；各家读的目录不完全相同。）任务说明模板暂时留在 delegate 技能里不搬，因为脚本的拦截回执直接从那里取，搬走会让回执指向不存在的章节；要搬就和脚本一起改。
 
 ### 2. 怎样送达
 
@@ -99,6 +99,20 @@ projects.json       各项目的信息，可选
 | 1 | 脚本把规则原文写进任务包；`--kind` 必填并接受任意流程名；`--rules`；回执记摘要值；`sync`、`doctor` | 是 |
 | 2 | `projects.json`；落分支前的范围检查；`check` 命令 | 是 |
 | 以后再定 | 脚本代跑测试（见分歧 1）；「新测试在旧代码上应失败」只在修 bug 类任务按需启用 | 是 |
+
+## 现成方案（方案写完后补查）
+
+维护者追问「GitHub 和各厂商官方有没有成熟做法」，于是补了一轮调研：Codex `gpt-6.2-astra`（`--search`，exec 后端，216 秒，自述所列链接都打开了原文）和 agy `gemini-pro-orchestrator-neon`（377 秒，自述除本机内置文档外都只看了搜索摘要）各查一份，主持会话合并。主持会话自己没有打开这些链接；下面只写两边一致、或 Astra 打开过原文的内容，星数之类只有摘要的数字不写。
+
+| 问题 | 查到的 | 对本方案的影响 |
+|---|---|---|
+| 规则文件有没有跨工具标准 | [AGENTS.md](https://agents.md/) 和 [Agent Skills](https://github.com/agentskills/agentskills) 都是公开规范。Claude Code、Codex CLI、Gemini CLI、Antigravity CLI 都能读 `AGENTS.md`（有的要配置），各有用户级位置，但位置各不相同 | 格式统一了，「全局放哪」仍是每家一个文件，方案里三个入口的做法不变 |
+| 一份规则分发到多家 | [Rulesync](https://github.com/dyoshikawa/rulesync) 的 `generate --global` 能把一份规则写到 Claude、Codex、Antigravity CLI 各自的用户级位置；[Ruler](https://github.com/intellectronica/ruler) 只往项目目录里写。两边调研一致 | 方案里自己写的 `sync` 命令可以先试 Rulesync 代替；它怎样对待入口文件里已有的内容没查，要试过才知道 |
+| 规定开发流程的项目 | [Spec Kit](https://github.com/github/spec-kit)（规格 → 计划 → 任务 → 实现，可在规格和计划后停下等批准）、[Superpowers](https://github.com/obra/superpowers)、[BMAD-METHOD](https://github.com/bmad-code-org/BMAD-METHOD)、OpenSpec（仅 Neon 提到）。都以技能和提示词为主，在单个工具内部运行 | 可以当 `kinds/code.md` 条文的参考，尤其 Spec Kit 和「靠设计书控制质量」的做法接近。它们不管一家派给另一家的情况 |
+| 厂商官方的强制手段 | 四家都有用户级 hooks，能在工具调用前拒绝；Claude Code 和 Codex 另有管理员下发、用户关不掉的托管 hooks | 方案里说直接打开的会话「没有机械检查」，其实可以用用户级 hooks 补一部分（例如拦住范围外的写入），代价是四家各配一份。列为以后可选 |
+| 派活时规则跟着任务走 | 没有标准。Astra 找到 [PAL 的 clink](https://github.com/BeehiveInnovations/pal-mcp-server/blob/main/docs/tools/clink.md)：派活时把所选角色的提示文件一起交给目标 CLI；Neon 没查到通用方案 | 这部分仍要靠本仓库的脚本，做法和 clink 同类 |
+
+两份调研的冲突：Antigravity CLI 的用户级规则位置，Astra 按官网文档写的是 `~/.gemini/` 下的 `AGENTS.md` / `GEMINI.md`，Neon 按本机内置文档写的是 `~/.gemini/config/`。没有实测，第 0 期的标记语验证要把两个位置都试一遍。
 
 ## 审阅意见的处理
 
