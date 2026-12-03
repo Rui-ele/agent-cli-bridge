@@ -3147,6 +3147,9 @@ def run(args, driver, quiet=False):
                 reply["uncertainties"].append(reason)
             reply["summary"] = [meta["reason"]]
             if isinstance(error, BriefIncomplete):
+                # Keep the brief itself: auditing blocks later must tell a real gap from a
+                # marker the check failed to recognise. It stays in the private run dir.
+                save_text(d / "task.md", task)
                 reply["report_markdown"] = error.detail
                 reply["summary"] += error.lines
         finish()
