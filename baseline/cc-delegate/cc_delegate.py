@@ -36,6 +36,8 @@ import threading
 import time
 
 RESERVE_RATIO = 0.5
+BUILTIN_KINDS = ("code", "review", "research", "other")
+RULE_MAX_BYTES = 20_000
 TERM_GRACE = 10
 # codex exec runs each command in its own process group and only reaps them on SIGINT;
 # SIGTERM leaves them orphaned outside our group (measured 2026-11-23). Ask nicely first.
@@ -154,6 +156,84 @@ def now():
 
 def home():
     return Path(os.getenv("CC_DELEGATE_HOME", "~/.claude")).expanduser().resolve()
+
+
+def rules_dir():
+    return Path(os.getenv("CC_DELEGATE_RULES_DIR", "~/.agent-rules")).expanduser()
+
+
+def check_rule_kind(value):
+    if value is None or value in BUILTIN_KINDS:
+        return
+    directory = rules_dir()
+    custom = set()
+    listing_error = ""
+    try:
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                if entry.name == "base.md" or not re.fullmatch(r"[a-z0-9-]+\.md", entry.name):
+                    continue
+                name = entry.name[:-3]
+                if name == value:
+                    # The loader reports unsafe or unreadable entries in a blocked receipt.
+                    return
+                if entry.is_file(follow_symlinks=False):
+                    custom.add(name)
+    except FileNotFoundError:
+        pass
+    except PermissionError as error:
+        if value != "base" and re.fullmatch(r"[a-z0-9-]+", value):
+            # A directory can allow opening a named file without allowing enumeration.
+            try:
+                (directory / f"{value}.md").lstat()
+            except FileNotFoundError:
+                pass
+            else:
+                return
+        listing_error = f" (cannot list custom kinds: {error})"
+    choices = (*BUILTIN_KINDS, *sorted(custom.difference(BUILTIN_KINDS)))
+    raise argparse.ArgumentTypeError(f"invalid kind {value!r}; available kinds: {', '.join(choices)}{listing_error}")
+
+
+def read_rule(path):
+    try:
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            return None
+        if not stat.S_ISREG(info.st_mode):
+            raise Blocked(f"rule_not_regular: {path}")
+        if sensitive(path) or sensitive(path.resolve()):
+            raise Blocked(f"refused_sensitive_rule: {path}")
+        # Check the open descriptor as well: a replacement link or FIFO must never
+        # redirect or hang dispatch, and a growing file must stay within the limit.
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as stream:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode):
+                raise Blocked(f"rule_not_regular: {path}")
+            content = stream.read(RULE_MAX_BYTES + 1)
+        if len(content) > RULE_MAX_BYTES:
+            raise Blocked(f"rule_exceeds_{RULE_MAX_BYTES}_bytes: {path}")
+        return content.decode("utf-8")
+    except (OSError, UnicodeDecodeError) as error:
+        raise Blocked(f"rule_unreadable: {path} ({error})") from error
+
+
+def load_rules(kind):
+    directory = rules_dir()
+    rules = {}
+    for name in (("base", kind) if kind else ("base",)):
+        content = read_rule(directory / f"{name}.md")
+        if content is not None:
+            rules[name] = content
+        elif name != "base" and name not in BUILTIN_KINDS:
+            try:
+                check_rule_kind(name)
+            except (argparse.ArgumentTypeError, OSError) as error:
+                raise Blocked(f"custom_rule_missing: {name}.md ({error})") from error
+            raise Blocked(f"custom_rule_missing: {name}.md")
+    return rules
 
 
 def sensitive(path, *, directory=False):
@@ -641,16 +721,18 @@ def check_brief(args, task):
     kind = getattr(args, "kind", None)
     if not kind:
         section = skill_brief_section()
-        raise BriefIncomplete("task_brief_kind_missing: pass --kind code|review|research|other",
-                              "# 任务说明没过检查\n\n派活要带 `--kind code|review|research|other`，并按模板写。\n"
+        raise BriefIncomplete("task_brief_kind_missing: pass --kind KIND",
+                              "# 任务说明没过检查\n\n派活要带 `--kind KIND`，并按模板写。\n"
                               + (f"\n{section}\n" if section else ""))
+    if kind not in BUILTIN_KINDS:
+        kind = "other"
     gaps = brief_gaps(task, args.to, args.mode, kind, args.include)
     if gaps:
         raise BriefIncomplete("task_brief_incomplete: " + "、".join(gaps), brief_report(gaps, args.to, kind), gaps)
     args.brief_checked = True
 
 
-def package(task, messages, includes, tier, mode, size, caller="claude", workspace=None):
+def package(task, messages, includes, tier, mode, size, caller="claude", workspace=None, rules=()):
     redactions = 0
 
     def clean(value):
@@ -680,6 +762,8 @@ def package(task, messages, includes, tier, mode, size, caller="claude", workspa
     pieces = [Piece("header", HEADER.format(sender=sender) + f"\n执行模式：{mode}")]
     if workspace == "files":
         pieces[0].text += "\n当前目录是普通文件夹的暂存副本。直接编辑其中的文件，宿主会生成差异并负责写回。请勿创建 .git。"
+    for name, content in rules:
+        pieces.append(Piece("rule", f"[用户的作业规则 {clean(name)}.md，请遵守]\n" + clean(content)))
     # Includes are files the caller chose, not conversation, so even the "none" tier names them.
     for p in includes:
         p = safe_file(p)
@@ -2805,6 +2889,8 @@ LOG_FIELDS = ("task_id", "caller", "worker", "model", "context", "package_tokens
 
 def append_log(data, event):
     row = {k: data.get(k) for k in LOG_FIELDS}
+    if "rules" in data:
+        row["rules"] = data["rules"]
     row.update(ts=now(), event=event)
     with (home() / "delegate-log.jsonl").open("a", encoding="utf-8") as f:
         fcntl.flock(f, fcntl.LOCK_EX)
@@ -2857,7 +2943,7 @@ def receipt(data):
         print(" ".join(field(k, data.get(k), limit) for k in keys))
 
     data = {"caller": "claude", **data}  # Receipts predating caller tracking came from CC.
-    row("task_id", "status", "caller")
+    row("task_id", "status", "caller", *(["rules"] if "rules" in data else []))
     row("worker_session_id", "model", *(k for k in ("backend", "resume_command") if k in data), limit=320)
     row("duration_s", "worker_usage", limit=320)
     summary = data.get("summary", [])
@@ -2865,8 +2951,15 @@ def receipt(data):
         # Say why the original worker failed before the retry's own summary, or a failed
         # retry reads as if it were the original error.
         summary = [f"agy 失败（{data.get('fallback_reason')}），已自动改派 Codex，以下是 Codex 的结果"] + summary
-    for item in summary:
+    workspace_rows = (1 + len(data.get("file_changes", {})) if data.get("workspace") == "files"
+                      else int(data.get("mode") == "write"))
+    # Six fixed rows flank the summaries. Share the last summary row if a fallback
+    # notice or file-change groups would push the receipt past fifteen lines.
+    summary_rows = 15 - 6 - workspace_rows
+    for item in summary[:summary_rows - 1]:
         print(field("summary", item, 320))
+    if len(summary) >= summary_rows:
+        print(" ".join(field("summary", item, 320) for item in summary[summary_rows - 1:]))
     flags = ["uncertainties"]
     if data.get("group_cleanup_confirmed") is False:
         flags.append("group_cleanup_confirmed")
@@ -2942,7 +3035,7 @@ def new_run_directory(worker):
             continue
 
 
-def run(args, driver, quiet=False):
+def run(args, driver, quiet=False, rules=None):
     depth_exceeded = delegation_depth() >= int(os.getenv("CC_DELEGATE_MAX_DEPTH", "2"))
     files_mode = getattr(args, "workspace", None) == "files"
     project_arg = Path(args.project_dir).expanduser()
@@ -3010,6 +3103,11 @@ def run(args, driver, quiet=False):
                 if git(project, "rev-parse", "--git-dir", check=False):
                     raise Blocked("files_workspace_requires_non_git_directory")
             task = args.task if args.task is not None else safe_file(args.task_file).read_text(encoding="utf-8")
+            if getattr(args, "rule_error", None):
+                raise Blocked(args.rule_error)
+            if rules is None:
+                rules = {} if args.resume else load_rules(args.kind)
+            args.rules = rules
             check_brief(args, task)
             if files_mode and isinstance(driver, AgyPrint) and not seatbelt_available():
                 raise Blocked("os_sandbox_unavailable")
@@ -3029,9 +3127,11 @@ def run(args, driver, quiet=False):
             meta.update(context_window=size, window_estimated=estimated)
             files = [project / Path(p).expanduser() for p in args.include]
             prompt, count = package(task, messages, files, tier, args.mode, size, args.caller,
-                                    getattr(args, "workspace", None))
+                                    getattr(args, "workspace", None), rules.items())
             meta.update(package_tokens_est=math.ceil(len(prompt)/3), redactions=count)
             save_text(d / "package.md", prompt)
+            if rules:
+                meta["rules"] = ",".join(rules)
             save_json(d / "schema.json", SCHEMA)
             repo = None if files_mode else git(project, "rev-parse", "--show-toplevel", check=False).removesuffix("\n")
             common = None
@@ -3299,7 +3399,7 @@ def run_with_fallback(args, driver):
     retry.fallback_from = first["task_id"]
     retry.fallback_reason = first.get("reason") or first["status"]
     retry.brief_checked = getattr(args, "brief_checked", False)
-    return run(retry, redriver)
+    return run(retry, redriver, rules=getattr(args, "rules", None))
 
 
 def control_log(d, action, result, **fields):
@@ -3796,8 +3896,8 @@ def main(argv=None):
     task = r.add_mutually_exclusive_group(required=True)
     task.add_argument("--task")
     task.add_argument("--task-file")
-    r.add_argument("--kind", choices=("code", "review", "research", "other"),
-                   help="task type for the brief check (CC_DELEGATE_BRIEF_CHECK=1)")
+    r.add_argument("--kind",
+                   help="task type: code, review, research, other, or a custom rule filename without .md")
     r.add_argument("--context", choices=("none", "scoped", "session", "full"), default="none")
     r.add_argument("--cc-session")
     r.add_argument("--codex-session", metavar="FILE",
@@ -3868,6 +3968,12 @@ def main(argv=None):
             driver = driver_for(args.to, args.backend)
         except KeyError:
             parser.error(f"unsupported {args.to} backend: {args.backend}")
+        try:
+            check_rule_kind(args.kind)
+        except argparse.ArgumentTypeError as error:
+            parser.error(f"argument --kind: {error}")
+        except OSError as error:
+            args.rule_error = f"rule_unreadable: {args.kind}.md ({error})"
     try:
         if args.command == "prune":
             return prune(args)

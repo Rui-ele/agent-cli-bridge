@@ -24,12 +24,15 @@ CC 负责和用户对话、编排和验收，适合外包的活交给本机的�
 ## 调用
 ```bash
 python3 ~/.claude/tools/cc-delegate/cc_delegate.py run --to codex|agy|claude --model MODEL \
-  --task "…" [--context none|scoped|session|full] [--include FILE ...] \
+  --task "…" [--kind KIND] [--context none|scoped|session|full] [--include FILE ...] \
   [--mode ro|write] [--search] [--effort high] [--project-dir DIR] \
   [--resume WORKER_SESSION_ID] [--onto BRANCH | --base REF_OR_TASK_ID]
 ```
 - 用 Bash 的后台运行方式启动，等完成通知；不要轮询，也不要用 sleep。
-- 上下文默认 `none`，只发任务。需要带上本次对话时显式加 `--context session`；只需最近几轮时用 `scoped`；需要完整工具输入和输出时用 `full`。`--include` 只附文件路径和开头几行，接单方会自己读全文。
+- 上下文默认 `none`，省略对话历史。需要带上本次对话时显式加 `--context session`；只需最近几轮时用 `scoped`；需要完整工具输入和输出时用 `full`。`--include` 只附文件路径和开头几行，接单方会自己读全文。
+- 通用作业规则放在 `~/.agent-rules/base.md`，也可用 `CC_DELEGATE_RULES_DIR` 换目录。新任务先附通用规则，再附 `--kind` 对应的同名 Markdown 文件，全文脱敏。追问沿用会话历史。
+  内置类型为 `code/review/research/other`。如需自定义类型，可创建 `edit-2.md` 并传 `--kind edit-2`，任务说明按 `other` 核对。名称只用小写字母、数字和连字符，`base` 为保留名。
+  使用 UTF-8 普通文件，每个最多 20000 字节。可从回执的 `rules` 查看本次附上的规则。
 - 任务说明按下文「写任务说明」的骨架写。
 - 默认 `--mode ro`。改代码用 `--mode write --onto <已有功能分支>`：接单方在独立克隆里提交，成功后脚本把该分支快进过去，回执给出 `rollback`。不想动任何分支时用 `--base <ref>`，只产出 `delegate/<task_id>` 分支。
 - 调研类任务给 codex 加 `--search`；agy 本身可以联网。
@@ -45,7 +48,7 @@ python3 ~/.claude/tools/cc-delegate/cc_delegate.py run --to codex|agy|claude --m
 - **验证**：一条能运行的测试或检查命令；非代码写判定标准。
 - **交付**：格式和可检查的上限（字数、条数），结论先行。不写「尽量简短」。
 - 停止规则不用写：脚本的固定规则头已经带了「小歧义自行假设并注明；前提与证据冲突且影响做法或范围时返回 blocked，summary 第一条写明冲突」。
-- 设了 `CC_DELEGATE_BRIEF_CHECK=1` 时，派活要带 `--kind code|review|research|other`，脚本按这套骨架核对：缺了该有的节，或前提没标「已核实 / 推测」、已核实的没写出处、审阅没要求列出没检查到的部分，就返回 blocked、不派出去；回执逐项写出缺什么和对应的规则，report.md 附完整模板。它只查文字上看得出的东西，写得好不好仍靠写的人。
+- 设了 `CC_DELEGATE_BRIEF_CHECK=1` 时，派活要带 `--kind KIND`，脚本按这套骨架核对：缺了该有的节，或前提没标「已核实 / 推测」、已核实的没写出处、审阅没要求列出没检查到的部分，就返回 blocked、不派出去；回执逐项写出缺什么和对应的规则，report.md 附完整模板。它只查文字上看得出的东西，写得好不好仍靠写的人。
 
 按类型：
 - 写代码：写目标、约束和验证，不写实现步骤；已经定了的做法才写，并标「已定」。

@@ -94,7 +94,7 @@ SDK 复用本机已登录的 `claude`。`run` 在启动时输出 `task_id`。每
 
 SDK 回执的 token 用量按本次任务内的各轮累加，`cost_usd` 来自 SDK 的累计值，续接时可能含以前轮次。运行中追加、排队、中断的实测见[实验记录](experiments/2026-11-24-claude-agent-sdk/README.md)。
 
-Codex 默认只发送任务和显式指定的文件摘录。要带当前对话，加 `--context scoped`（最近三轮）或 `session`（对话和裁剪过的 shell 记录）。`full` 保留这些 shell 命令的输出，仍受上下文预算和脱敏规则限制。脚本按当前 `CODEX_THREAD_ID` 定位会话，也可用 `--codex-session FILE` 显式指定 rollout。支持的记录是用户消息、助手消息和已完成的 shell 命令；旧格式只有对话消息时只带消息。续接时沿用 worker 的历史。
+Codex 默认发送任务、适用的作业规则和显式指定的文件摘录。要带当前对话，加 `--context scoped`（最近三轮）或 `session`（对话和裁剪过的 shell 记录）。`full` 保留这些 shell 命令的输出，仍受上下文预算和脱敏规则限制。脚本按当前 `CODEX_THREAD_ID` 定位会话，也可用 `--codex-session FILE` 显式指定 rollout。支持的记录是用户消息、助手消息和已完成的 shell 命令；旧格式只有对话消息时只带消息。续接时沿用 worker 的历史。
 
 ## 暂存普通文件夹的修改
 
@@ -131,9 +131,13 @@ python3 "$delegate" rollback TASK_ID
 
 请在用于工作材料之前读完这一节。
 
+把通用作业规则写在 `~/.agent-rules/base.md`，按任务类型的规则写在同目录的 `<kind>.md`。可用 `CC_DELEGATE_RULES_DIR` 指定其他目录。
+例如加 `--kind edit-2` 后，各调度方都会在新任务中依次附上已有的 `base.md` 和 `edit-2.md` 全文，经脱敏后发给接单方。文件须为 UTF-8 普通文件，每个最多 20000 字节。
+自定义类型名可用小写字母、数字和连字符，`base` 保留给通用规则。回执的 `rules` 列出已附规则，失败改派沿用同一份规则，`--resume` 沿用会话历史。
+
 - 同一系统用户下的其他会话也能凭 `task_id` 控制任务。
 - `CC_DELEGATE_SDK_PYTHON` 指向的解释器以宿主权限运行。请指向你自己创建并信任的环境，避免使用待审项目里的 `.venv`。
-- **发出去的上下文**：默认 `--context none`，只发任务文本和固定规则。`--include FILE` 只附上文件的路径和开头几行，接单方需要时会自己去读全文。由 CC 发起时，显式用 `--context scoped|session|full` 可带上 CC 对话，默认选该项目最新的 CC 会话。由 Codex 发起时，按上节选取 Codex 会话。两者打包前都会脱敏常见的密钥格式，普通业务内容会保留。
+- **发出去的上下文**：默认 `--context none`，发送任务文本、固定规则和适用的作业规则。`--include FILE` 只附上文件的路径和开头几行，接单方需要时会自己去读全文。由 CC 发起时，显式用 `--context scoped|session|full` 可带上 CC 对话，默认选该项目最新的 CC 会话。由 Codex 发起时，按上节选取 Codex 会话。两者打包前都会脱敏常见的密钥格式，普通业务内容会保留。
 - **只读和写入**：`--mode ro` 限制接单方修改项目文件。Claude 需要在 `~/.claude/projects/<项目>/` 写入自己的会话记录，因此只读任务也能改动该目录下其他 CC 会话的记录。默认的 Git 写入模式在项目旁边的 `../.wt-delegate/<task_id>` 建一个独立克隆，接单方只在克隆里改，你的工作区和分支不会被直接改动。结束后，脚本把提交取回主仓库的 `delegate/<task_id>` 分支；加了 `--onto <已有功能分支>` 时，还会把该分支快进到这个提交。不能是快进、该分支在别的 worktree 里检出、或者 `main`/`master` 时，脚本拒绝移动分支。回执里给出 `rollback` 回退命令。
 - **并发名额**。同一仓库默认允许 4 个写入任务同时运行，只读任务默认不限。名额满时，`run` 会输出任务号和 `status="queued"`。可以用 `status` 查看排队状态，用 `cancel` 或 Ctrl-C 取消。排队不保证先到先得。拿到名额后才创建克隆或工作区并启动接单方。默认最多等 30 分钟，到期仍无名额就返回 `repository_readers_busy` 或 `repository_writers_busy`。带 `--onto` 的任务在取号前就独占目标分支，冲突时立即返回 `onto_branch_busy`。`--workspace files` 的同目录写入冲突仍立即返回 `files_workspace_busy`。
 - **Claude 的登录过期后，沙箱里刷新不了**：`--to claude` 在沙箱里运行，过期的登录令牌没法自动刷新，委托会报 401（`OAuth access token has expired`）。在终端里直接运行一次 `claude -p "say ok"` 刷新登录，再重新委托即可。原因推测是刷新要写钥匙串，被沙箱挡住了，未核实。
