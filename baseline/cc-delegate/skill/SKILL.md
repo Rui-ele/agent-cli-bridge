@@ -40,7 +40,7 @@ python3 ~/.claude/tools/cc-delegate/cc_delegate.py run --to codex|agy|claude --m
 骨架取自三家的官方提示词指南（[OpenAI](https://developers.openai.com/api/docs/guides/latest-model)、[Anthropic](https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/claude-prompting-best-practices)、[Antigravity](https://antigravity.google/docs/learn/prompting)，2026-11-30 查阅），其余几条来自我们自己的派活记录。没内容的小节省略。
 - **目标**：一两句，交付物是什么、给谁用。
 - **范围和输入**：相关文件、要审的材料、上一轮报告。用 `--include` 传，不贴进正文（贴进去等于 CC 再输出一遍）。
-- **前提**：分「已核实」（附出处）和「推测」。没把握的放推测，不写成事实；接单方往往照着错误的前提做下去。
+- **前提**：分「已核实」（附出处）和「推测」。没把握的放推测，不写成事实；接单方往往照着错误的前提做下去。每条写成「已核实（出处）：事实」，出处是文件和行号、命令和结果、链接或日志；「我有把握」不算核实，说不出出处的标推测。
 - **约束**：要保留的行为和不能弄坏的东西（写代码必填）。用平实的条件句，不堆「必须」「绝对」。
 - **验证**：一条能运行的测试或检查命令；非代码写判定标准。
 - **交付**：格式和可检查的上限（字数、条数），结论先行。不写「尽量简短」。
