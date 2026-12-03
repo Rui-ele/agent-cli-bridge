@@ -72,8 +72,9 @@ while True:
                rawOutput=dict(exitCode=0 if allowed else 1, output="fixture"))
         answer = json.dumps(dict(status="ok", summary=["done"], uncertainties=[], report_markdown="fixture reply"))
         answer = os.getenv("ACP_TEXT", answer)
-        for chunk in (answer[:12], answer[12:]):
-            update("agent_message_chunk", content=dict(type="text", text=chunk))
+        if answer:
+            for chunk in (answer[:12], answer[12:]):
+                update("agent_message_chunk", content=dict(type="text", text=chunk))
         reason = os.getenv("ACP_STOP", "end_turn")
         if os.getenv("ACP_WAIT"):
             Path(os.environ["ACP_READY"]).touch()

@@ -28,6 +28,9 @@ if scenario == "wait":
     signal.signal(signal.SIGINT, lambda *_: sys.exit(0))
     trace.with_suffix(".ready").touch()
     time.sleep(30)
+if scenario in ("missing_result", "empty_result"):
+    emit("result", subtype="success", **({"result": ""} if scenario == "empty_result" else {}))
+    sys.exit(0)
 reply = dict(status="ok", summary=["finished"], uncertainties=[], report_markdown="fixture report")
 emit("result", subtype="max_turns" if scenario == "max_turns" else "success",
      is_error=scenario == "error", session_id=session,

@@ -192,6 +192,17 @@ class ClaudeCase(unittest.TestCase):
                 if scenario == "text":
                     self.assertEqual((d / "report.md").read_text(), "fixture report")
 
+    def test_success_distinguishes_missing_from_empty_result(self):
+        with self.subTest(result="missing"), patch.dict(os.environ, FIXTURE_SCENARIO="missing_result"):
+            d, meta = self.run_task("--backend", "print")
+            self.assertEqual((meta["status"], meta["uncertainties"]), ("partial", ["invalid_worker_response"]))
+            self.assertEqual(json.loads((d / "report.md").read_text().splitlines()[-1]),
+                             {"type": "result", "subtype": "success"})
+        with self.subTest(result="empty"), patch.dict(os.environ, FIXTURE_SCENARIO="empty_result"):
+            d, meta = self.run_task("--backend", "print")
+            self.assertEqual((meta["status"], meta["uncertainties"]), ("partial", ["empty_worker_response"]))
+            self.assertEqual((d / "report.md").read_text(), "")
+
     def test_depth(self):
         for worker, choices in cc.DRIVERS.items():
             for driver in choices.values():
