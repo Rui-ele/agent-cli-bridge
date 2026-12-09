@@ -63,3 +63,36 @@ class BriefCheckTests(unittest.TestCase):
     def test_hash_text_without_a_markdown_heading_marker_stays_in_the_section(self):
         body = "正文。\n#标签\n####### 七个井号\n"
         self.assertEqual(cc.brief_sections(f"## 目标\n{body}")["目标"], f"\n{body}")
+
+
+class PremiseFalseBlockTests(unittest.TestCase):
+    """Briefs blocked on 2026-12-09 although their premises were labelled and sourced."""
+
+    BASE = "## 目标\n查清楚。\n## 验证\n每条有出处。\n## 交付\n不超过 10 条。\n前提：\n"
+
+    def gaps(self, premise, examples=None):
+        return cc.brief_gaps(self.BASE + premise, "codex", "ro", "other", (), examples)
+
+    def test_plain_label_line_ends_the_premises(self):
+        self.assertEqual(self.gaps("- 推测：跟踪电力指数。\n\n要查的问题（尽量查最新）：\n1. 跟踪哪个指数\n2. 估值\n"), [])
+
+    def test_label_line_right_under_premises_is_still_a_premise(self):
+        self.assertEqual(self.gaps("数据源：新浪日线\n"), ["前提分「已核实」和「推测」"])
+
+    def test_how_it_was_checked_in_parentheses_counts_as_source(self):
+        self.assertEqual(self.gaps("- 已核实（TradingView MCP 跑 scripts/smc_levels.pine，收盘后）：收 1.021\n"), [])
+        self.assertEqual(self.gaps("- 已核实（用 MCP 跑指标，收盘后）：收 1.021\n"), [])
+
+    def test_decided_needs_no_source(self):
+        self.assertEqual(self.gaps("- 已定（用户 12-09 拍板，不用再论证）：改用缓存。\n"), [])
+
+    def test_confidence_is_not_a_source_and_the_line_is_quoted(self):
+        examples = {}
+        self.assertEqual(self.gaps("- 已核实（我有把握）：价格没错。\n- 已核实：另一条。\n", examples),
+                         ["「已核实」附出处"])
+        self.assertEqual(examples, {"「已核实」附出处": "已核实（我有把握）：价格没错。"})
+
+    def test_receipt_quotes_the_offending_line(self):
+        error = cc.BriefIncomplete("task_brief_incomplete", "detail", ["前提分「已核实」和「推测」"],
+                                   {"前提分「已核实」和「推测」": "没标签的一条"})
+        self.assertIn("出问题的一行：「没标签的一条」", error.lines[0])

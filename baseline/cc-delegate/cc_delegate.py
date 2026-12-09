@@ -590,10 +590,18 @@ BRIEF_REMINDERS = {
 # Traces of how a premise was checked. Single characters like 据 also occur in ordinary
 # words (数据), so only whole markers count.
 SOURCE_HINT = re.compile(r"出处|来源|依据|根据|(?<![意看遇听])见|`|https?://|\w:\d+|第\s*\d+\s*行|§|"
-                         r"\.(?:md|py|ts|tsx|js|json|txt|log|docx|xlsx|pdf|yml|yaml|toml|sql)\b|"
+                         # Any file name with an extension (a.py, smc_levels.pine), but not 1.021.
+                         r"\w\.[A-Za-z][A-Za-z0-9]{0,5}\b|"
                          r"日志|命令|运行|实测|跑了|截图|原文|commit|提交")
 LIST_ITEM = re.compile(r"^\s*(?:[-*+]\s+|\d+[.、)]\s*)")
-PREMISE_LABEL = re.compile(r"(?:\*\*)?[「“]?(?:已核实|推测)(?=[」”\s*：:（(,，、]|$)")
+# 已定 marks a decision the user already made: the worker should not reargue it, and it
+# needs no source because it is not a claim about the world.
+PREMISE_LABEL = re.compile(r"(?:\*\*)?[「“]?(?:已核实|推测|已定)(?=[」”\s*：:（(,，、]|$)")
+# A plain label line such as 「要查的问题（…）：」 starts the next part of the brief, not a premise.
+LABEL_LINE = re.compile(r"^[^\s\-*+#\d][^：:\n]{0,40}[：:]\s*$")
+# The parenthesis after 已核实 says how it was checked; confidence alone is not a check.
+VERIFIED_HOW = re.compile(r"已核实\s*[（(]([^）)]{4,})[）)]")
+CONFIDENCE_ONLY = re.compile(r"把握|记得|印象|应该|大概|肯定|我确定")
 # A count with its unit, or a number after a limit word. 点 is left out: 三点 is usually a time.
 _NUMBER = r"(?:\d+|[一二三四五六七八九十两百千万]+)"
 DELIVERY_QUANTITY = re.compile(
@@ -609,17 +617,24 @@ class BriefIncomplete(Blocked):
     """Carries the rules into the receipt itself: a writer who reads only the terminal
     output still sees what each missing item asks for."""
 
-    def __init__(self, reason, detail, gaps=()):
+    def __init__(self, reason, detail, gaps=(), examples=None):
         super().__init__(reason)
         self.detail = detail
+        examples = examples or {}
         shown = list(gaps)[:BRIEF_RULES_INLINE]
-        self.lines = [(f"缺{gap}" if "「" in gap else f"缺「{gap}」") + f"：{BRIEF_RULES[gap]}" for gap in shown]
+        self.lines = [(f"缺{gap}" if "「" in gap else f"缺「{gap}」") + f"：{BRIEF_RULES[gap]}"
+                      + (f" 出问题的一行：「{examples[gap]}」" if gap in examples else "") for gap in shown]
         rest = "其余缺项、" if len(gaps) > len(shown) else ""
         self.lines.append(f"{rest}完整模板见 report_path，补齐后重派" if "## 写任务说明" in detail
                           else f"{rest}规则见 report_path，完整模板在 delegate 技能「写任务说明」一节；补齐后重派")
 
 
-def premise_gaps(heading, body):
+def _quote(item):
+    line = LIST_ITEM.sub("", item.strip().splitlines()[0], count=1).strip()
+    return line if len(line) <= 60 else line[:59] + "…"
+
+
+def premise_gaps(heading, body, examples=None):
     qualifier = re.search(r"[（(]([^）)]*)[）)]", heading.partition("前提")[2])
     default = qualifier.group(1) if qualifier else ""
     inline, _, rest = body.partition("\n")
@@ -630,6 +645,9 @@ def premise_gaps(heading, body):
         if not content:
             continue
         indent = len(line[:-len(content)].expandtabs(4))
+        # Only after a premise: a label line right under 前提 is an unlabelled premise itself.
+        if items and indent == 0 and LABEL_LINE.match(content) and not PREMISE_LABEL.match(content):
+            break
         labelled = PREMISE_LABEL.match(LIST_ITEM.sub("", content, count=1))
         starts_item = LIST_ITEM.match(content) or labelled
         # An indented source bullet belongs to the premise it supports; an indented line
@@ -639,18 +657,26 @@ def premise_gaps(heading, body):
             item_indent = indent
         else:
             items[-1] += "\n" + line
-    unlabelled = unsourced = False
+    examples = {} if examples is None else examples
+    unlabelled, unsourced = "前提分「已核实」和「推测」", "「已核实」附出处"
+    found = []
     for item in items:
+        decided = PREMISE_LABEL.match(LIST_ITEM.sub("", item.lstrip(), count=1) or "")
+        if decided and "已定" in decided.group(0):
+            continue
         speculative = "推测" in item or ("推测" in default and "已核实" not in item)
         verified = not speculative and ("已核实" in item or "已核实" in default)
-        if not speculative and not verified:
-            unlabelled = True
-        elif verified and not SOURCE_HINT.search(item.replace("已核实", "")):
-            unsourced = True
-    return (["前提分「已核实」和「推测」"] if unlabelled else []) + (["「已核实」附出处"] if unsourced else [])
+        how = VERIFIED_HOW.search(item)
+        sourced = (SOURCE_HINT.search(item.replace("已核实", ""))
+                   or (how and not CONFIDENCE_ONLY.search(how.group(1))))
+        gap = unlabelled if not speculative and not verified else unsourced if verified and not sourced else None
+        if gap and gap not in found:
+            found.append(gap)
+            examples.setdefault(gap, _quote(item))
+    return sorted(found, key=[unlabelled, unsourced].index)
 
 
-def brief_gaps(task, to, mode, kind, includes):
+def brief_gaps(task, to, mode, kind, includes, examples=None):
     """What the skill's skeleton asks for and this brief lacks.
 
     Briefs drifted into free-form labels that dropped premises, verification and the
@@ -676,7 +702,7 @@ def brief_gaps(task, to, mode, kind, includes):
         gaps.append("交付里的可检查上限（字数或条数）")
     for name, heading, body in _brief_section_parts(task):
         if name == "前提" and body.strip() and not re.fullmatch(r"无[。.]?", body.strip()):
-            gaps.extend(gap for gap in premise_gaps(heading, body) if gap not in gaps)
+            gaps.extend(gap for gap in premise_gaps(heading, body, examples) if gap not in gaps)
     if kind == "review":
         if not re.search(r"必须先?修", task) or not re.search(r"建议(?!书)", task):
             gaps.append("「必须先修 / 建议」两级")
@@ -702,9 +728,11 @@ def skill_brief_section():
     return match.group(0).strip() if match else None
 
 
-def brief_report(gaps, to, kind):
+def brief_report(gaps, to, kind, examples=None):
+    examples = examples or {}
     lines = ["# 任务说明没过检查", "", "按下面的规则补齐后重派。", "", "## 缺的部分", ""]
-    lines += [f"- **{gap}**：{BRIEF_RULES[gap]}" for gap in gaps]
+    lines += [f"- **{gap}**：{BRIEF_RULES[gap]}" + (f"\n  出问题的一行：「{examples[gap]}」" if gap in examples else "")
+              for gap in gaps]
     reminders = [BRIEF_REMINDERS[k] for k in (kind, "agy" if to == "agy" else None) if k in BRIEF_REMINDERS]
     if reminders:
         lines += ["", "## 脚本查不出、也要照做的", ""] + [f"- {r}" for r in reminders]
@@ -726,9 +754,11 @@ def check_brief(args, task):
                               + (f"\n{section}\n" if section else ""))
     if kind not in BUILTIN_KINDS:
         kind = "other"
-    gaps = brief_gaps(task, args.to, args.mode, kind, args.include)
+    examples = {}
+    gaps = brief_gaps(task, args.to, args.mode, kind, args.include, examples)
     if gaps:
-        raise BriefIncomplete("task_brief_incomplete: " + "、".join(gaps), brief_report(gaps, args.to, kind), gaps)
+        raise BriefIncomplete("task_brief_incomplete: " + "、".join(gaps),
+                              brief_report(gaps, args.to, kind, examples), gaps, examples)
     args.brief_checked = True
 
 
