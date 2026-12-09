@@ -96,3 +96,26 @@ class PremiseFalseBlockTests(unittest.TestCase):
         error = cc.BriefIncomplete("task_brief_incomplete", "detail", ["前提分「已核实」和「推测」"],
                                    {"前提分「已核实」和「推测」": "没标签的一条"})
         self.assertIn("出问题的一行：「没标签的一条」", error.lines[0])
+
+
+class AuditFalseBlockTests(unittest.TestCase):
+    """Wording variants that blocked usable briefs, found auditing blocks since 2026-12-04."""
+
+    def test_research_url_requirement_counts_as_sources(self):
+        task = "## 目标\n找文献。\n## 交付\n不超过 10 篇，每篇写 URL、是否打开过原文。\n什么算查够：5 篇。\n"
+        self.assertEqual(cc.brief_gaps(task, "agy", "ro", "research", ()), ["每条结论注明依据"])
+        self.assertIn("每条给出处", cc.brief_gaps(task.replace("URL", "标题"), "agy", "ro", "research", ()))
+
+    def test_limit_with_the_field_list_counts(self):
+        base = "## 目标\na\n## 约束\nb\n## 验证\nc\n## 前提\n无\n## 要求\n1. plain：{}\n## 交付\n只输出一个 JSON 数组。\n"
+        self.assertEqual(cc.brief_gaps(base.format("一句话，不超过 45 个汉字"), "codex", "ro", "code", ()), [])
+        # Without a limit word, a count elsewhere does not pass for a limit.
+        self.assertEqual(cc.brief_gaps(base.format("一句话，分三条说"), "codex", "ro", "code", ()),
+                         ["交付里的可检查上限（字数或条数）"])
+
+    def test_review_tier_synonyms_and_follow_up_rounds(self):
+        base = "## 目标\n审阅。\n## 前提\n无\n## 检查维度\n正确性\n## 交付\n{}，不超过 10 条，列出没检查到的部分。\n"
+        gaps = lambda body: cc.brief_gaps(base.format(body), "codex", "ro", "review", ())
+        self.assertEqual(gaps("分「必须处理」和「建议」两级"), [])
+        self.assertEqual(gaps("判定上一轮两条必须先修是否已修好"), [])
+        self.assertEqual(gaps("只列必须先修"), ["「必须先修 / 建议」两级"])

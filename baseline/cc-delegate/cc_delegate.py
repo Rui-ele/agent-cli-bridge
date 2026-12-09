@@ -607,6 +607,10 @@ _NUMBER = r"(?:\d+|[一二三四五六七八九十两百千万]+)"
 DELIVERY_QUANTITY = re.compile(
     rf"{_NUMBER}{INLINE_SPACE}*(?:个{INLINE_SPACE}*)?[条字句段项行页]"
     rf"|(?:字数|条数|篇幅|上限|不超过|不多于|最多|至多)[^\n\d一二三四五六七八九十两百千万]{{0,8}}{_NUMBER}")
+# Outside the delivery section only an explicit limit word counts, so a stray 三条 in the
+# background does not pass for a limit.
+LIMIT_ANYWHERE = re.compile(
+    rf"(?:上限|不超过|不多于|最多|至多)[^\n\d一二三四五六七八九十两百千万]{{0,8}}{_NUMBER}")
 
 
 # Receipts stay within 15 lines; a blocked one has six fixed rows plus the reason and a pointer.
@@ -698,20 +702,24 @@ def brief_gaps(task, to, mode, kind, includes, examples=None):
     if kind == "review":
         need.append("检查维度")
     gaps = [name for name in need if not sections.get(name, "").strip()]
-    if "交付" not in gaps and not DELIVERY_QUANTITY.search(sections["交付"]):
+    # Per-field limits often sit with the field list rather than in 交付 itself.
+    if ("交付" not in gaps and not DELIVERY_QUANTITY.search(sections["交付"])
+            and not LIMIT_ANYWHERE.search(task)):
         gaps.append("交付里的可检查上限（字数或条数）")
     for name, heading, body in _brief_section_parts(task):
         if name == "前提" and body.strip() and not re.fullmatch(r"无[。.]?", body.strip()):
             gaps.extend(gap for gap in premise_gaps(heading, body, examples) if gap not in gaps)
     if kind == "review":
-        if not re.search(r"必须先?修", task) or not re.search(r"建议(?!书)", task):
+        # A follow-up round judges earlier findings, so it may ask for the must-fix tier only.
+        follow_up = re.search(r"上一轮|第二轮|已修好", task)
+        if not re.search(r"必须先?(?:修|处理|改)", task) or not (follow_up or re.search(r"建议(?!书)", task)):
             gaps.append("「必须先修 / 建议」两级")
         if not re.search(r"(?:没|未|没有)(?:检查|核查|查|审)到?的?部分|没检查到|没查到", task):
             gaps.append("列出没检查到的部分")
     if kind == "research":
         if "查够" not in task:
             gaps.append("什么算查够")
-        if "出处" not in task:
+        if not re.search(r"出处|URL|链接|网址", task, re.I):
             gaps.append("每条给出处")
     if to == "agy" and "依据" not in task and "出处" not in task:
         gaps.append("每条结论注明依据")
