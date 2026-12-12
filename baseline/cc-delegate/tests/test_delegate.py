@@ -1809,7 +1809,7 @@ Path(sys.argv[sys.argv.index("-o")+1]).write_text(json.dumps(""" + repr(ANSWER) 
         self.assertIn('fallback="agy 失败，已自动改派 Codex"', out)
         self.assertIn('fallback_reason="worker_failed"', out)
         data = json.loads((Path(json.loads(out.splitlines()[-1].split("=", 1)[1])) / "result.json").read_text())
-        self.assertEqual((data["worker"], data["model"], data["status"]), ("codex", "gpt-6.2-astra", "ok"))
+        self.assertEqual((data["worker"], data["model"], data["status"]), ("codex", "gpt-6.3-astra", "ok"))
         self.assertIn("-agy-", data["fallback_from"])
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(cc.main(["run", "--to", "agy", "--model", "m", "--cc-session", str(self.session),
@@ -1830,7 +1830,7 @@ Path(sys.argv[sys.argv.index("-o")+1]).write_text(json.dumps(""" + repr(ANSWER) 
         self.assertIn("agy executable not found in PATH", summaries[0])
         data = json.loads((Path(json.loads(out.splitlines()[-1].split("=", 1)[1])) / "result.json").read_text())
         # The agy model name must not leak into the Codex retry.
-        self.assertEqual((data["worker"], data["model"]), ("codex", "gpt-6.2-astra"))
+        self.assertEqual((data["worker"], data["model"]), ("codex", "gpt-6.3-astra"))
 
     def test_brief_check_precedes_missing_agy_fallback(self):
         self.worker("codex", "sys.stdin.read()\n"
