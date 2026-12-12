@@ -59,7 +59,7 @@ cp ~/.claude/tools/cc-delegate/skill/SKILL.md ~/.claude/skills/delegate/SKILL.md
 
 ```sh
 python3 ~/.claude/tools/cc-delegate/cc_delegate.py run \
-  --to codex --model gpt-6.2-astra \
+  --to codex --model gpt-6.3-astra \
   --mode ro --project-dir . \
   --task '读 README，用三句话说明这个项目是做什么的。'
 ```
@@ -102,7 +102,7 @@ Codex 默认发送任务、适用的作业规则和显式指定的文件摘录�
 
 ```sh
 delegate=~/.claude/tools/cc-delegate/cc_delegate.py
-python3 "$delegate" run --to codex --model gpt-6.2-astra \
+python3 "$delegate" run --to codex --model gpt-6.3-astra \
   --mode write --workspace files --project-dir ~/notes \
   --task '统一笔记标题格式，保留正文。'
 ```

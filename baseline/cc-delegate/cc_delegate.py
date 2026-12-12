@@ -3961,7 +3961,7 @@ def main(argv=None):
     fallback.add_argument("--no-fallback", dest="fallback", action="store_false",
                           help="agy only: do not re-run on codex when agy stalls or fails")
     r.set_defaults(fallback=None)
-    r.add_argument("--fallback-model", default="gpt-6.2-astra")
+    r.add_argument("--fallback-model", default="gpt-6.3-astra")
     p = commands.add_parser("prune")
     p.add_argument("--older-than", type=nonnegative, default=7, metavar="DAYS")
     p.add_argument("--dry-run", action="store_true")
