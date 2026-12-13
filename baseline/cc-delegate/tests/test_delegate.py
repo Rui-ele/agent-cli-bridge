@@ -724,6 +724,14 @@ Path(sys.argv[sys.argv.index("-o")+1]).write_text(json.dumps(""" + repr(ANSWER) 
         with self.assertRaisesRegex(cc.Blocked, "context_overflow"):
             cc.package("t"*1000, messages, [], "full", "ro", 200)
 
+    def test_host_access_preserves_user_boundaries(self):
+        for mode in ("ro", "write"):
+            prompt, _ = cc.package("task", [], [], "none", mode, 5000)
+            self.assertIn("只读模式下不写文件", prompt)
+            self.assertIn("禁止读取 .env、密钥或凭据文件", prompt)
+            self.assertIn("禁止向网页表单或外部接口提交本地内容", prompt)
+            self.assertIn("发消息、付款或删除原件须有用户明确授权", prompt)
+
     def test_package_header_tells_worker_when_to_return_blocked(self):
         for caller in ("claude", "codex"):
             p, _ = cc.package("task", [], [], "none", "ro", 5000, caller=caller)
@@ -935,7 +943,7 @@ Path(sys.argv[sys.argv.index("-o")+1]).write_text(json.dumps(""" + repr(ANSWER) 
             else:
                 self.assertIn("--conversation", cmd)
                 self.assertNotIn("--continue", cmd)
-                self.assertIn("write_file(*)", json.loads((d / "settings.json").read_text())["permissions"]["deny"])
+                self.assertNotIn("write_file(*)", json.loads((d / "settings.json").read_text())["permissions"]["deny"])
 
     def test_invalid_schema_and_raw_fallback(self):
         for bad in ({**ANSWER, "changed_files": ["bogus"]}, {**ANSWER, "status": "made-up"},
@@ -1462,7 +1470,7 @@ sys.exit(cc.main())
         cwd = self.root / "planned-tree"
         rules = cc.agy_settings(cwd, "ro", self.project)["permissions"]["deny"]
         for rule in (f"read_file({cwd / 'nested/demo.pem'})", f"read_file({cwd / '.env.local'})",
-                     f"read_file({Path.home() / '.ssh'})", "command(*)"):
+                     f"read_file({Path.home() / '.ssh'})", f"read_file({Path.home() / '.aws'})"):
             self.assertIn(rule, rules)
 
     def test_write_dry_run_has_no_checkout_side_effects(self):
@@ -1823,7 +1831,7 @@ Path(sys.argv[sys.argv.index("-o")+1]).write_text(json.dumps(""" + repr(ANSWER) 
 
     def test_missing_cli_fails_before_clone(self):
         self.commit_fixture()
-        with patch.object(cc.shutil, "which", return_value=None), patch.object(cc, "seatbelt_available", return_value=True):
+        with patch.object(cc.shutil, "which", return_value=None):
             for worker, backend in (("codex", "exec"), ("agy", "exec"), ("agy", "acp")):
                 _, meta = self.run_task("--mode", "write", "--backend", backend, worker=worker, expected=1)
                 self.assertEqual(meta["reason"], worker + " executable not found in PATH")
@@ -1979,12 +1987,10 @@ print(json.dumps({"event":"result","result":{"structured_output":""" + repr(ANSW
             self.assertEqual(f"read_file({repo})" in rules, mode == "write")
             if mode == "write":
                 self.assertIn(f"read_file({data['worktree']}/.git)", rules)
-            patterns = [rule[len("command(regex:"):-1].split() for rule in rules if rule.startswith("command(regex:")]
-            for cmd in ("curl x", "wget x", "/usr/bin/curl x", "/bin/nc x", "scp x", "ssh x",
-                        "env wget x", "sh -c 'curl x'", "/bin/bash -c '/usr/bin/scp x'"):
-                words = cc.shlex.split(cmd)
-                self.assertTrue(any(len(p) <= len(words) and all(cc.re.fullmatch(r, w) for r, w in zip(p, words))
-                                    for p in patterns), cmd)
+            self.assertFalse(any(rule.startswith("command(") for rule in rules))
+            self.assertNotIn("write_file(*)", rules)
+            self.assertNotIn("mcp(*)", rules)
+            self.assertNotIn("execute_url(*)", rules)
 
     def test_redaction_false_positives(self):
         for sample in ("disk-full-read-access", "disk-usage", "--task-file", "ask-for-approval", "TASK-ID",

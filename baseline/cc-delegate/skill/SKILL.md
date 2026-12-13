@@ -16,7 +16,7 @@ CC 负责和用户对话、编排和验收，适合外包的活交给本机的�
 -->
 
 ## 先判断要不要外包
-1. **披露**：只发能给这家模型看的内容；密钥和凭据一律不发。含密钥或凭据的仓库，不要委托给你不信任的接单方，因为沙箱只限制写入，不限制读取和联网。
+1. **披露**：只发能给这家模型看的内容；密钥和凭据一律不发。三家驱动都以发起进程的系统权限运行，可以读写工作区以外的文件和联网。只委托给可信的接单方。
 2. **权责**：需要用户拍板的决定、对外发送的正文，由 CC 自己做，对方最多拟稿。
 3. **交互**：执行中要和用户来回确认的，CC 自己做。
 4. **收益**：会往上下文里塞大量内容、或需要反复试错的，外包；几十行以内的小改动，CC 自己做，派一次活的沟通成本比活本身还大。
@@ -34,7 +34,9 @@ python3 ~/.claude/tools/cc-delegate/cc_delegate.py run --to codex|agy|claude --m
   内置类型为 `code/review/research/other`。如需自定义类型，可创建 `edit-2.md` 并传 `--kind edit-2`，任务说明按 `other` 核对。名称只用小写字母、数字和连字符，`base` 为保留名。
   使用 UTF-8 普通文件，每个最多 20000 字节。可从回执的 `rules` 查看本次附上的规则。
 - 任务说明按下文「写任务说明」的骨架写。
-- 默认 `--mode ro`。改代码用 `--mode write --onto <已有功能分支>`：接单方在独立克隆里提交，成功后脚本把该分支快进过去，回执给出 `rollback`。不想动任何分支时用 `--base <ref>`，只产出 `delegate/<task_id>` 分支。
+- 默认 `--mode ro`。只读靠任务说明约束，没有沙箱强制。agy 的两条路径都自动批准工具调用。Claude 的 print 和 SDK 默认使用 `bypassPermissions`，需要处理 SDK 的工具审批时显式加 `--approval ask`。
+- 改代码用 `--mode write --onto <已有功能分支>`：接单方在独立克隆里提交，成功后脚本把该分支快进过去，回执给出 `rollback`。不想动任何分支时用 `--base <ref>`，只产出 `delegate/<task_id>` 分支。
+- 普通文件夹用 `--mode write --workspace files`，先审阅副本差异，再用 `apply` 写回。Git 写入和普通文件夹任务若报 `isolation_breach`，先核对原目录，脚本会跳过分支快进或拒绝写回，无法自动撤销对原件的直接修改。
 - 调研类任务给 codex 加 `--search`；agy 本身可以联网。
 - 追问用 `--resume <worker_session_id>`，不用重新打包背景。
 - 运行中的任务：`status <task_id>` 看进度，`cancel <task_id>` 取消，`steer <task_id> --message '…'` 中途插话（仅 Codex 的 daemon 后端）。

@@ -3,7 +3,6 @@ import io
 import json
 import os
 from pathlib import Path
-import re
 import shlex
 import signal
 import subprocess
@@ -27,16 +26,10 @@ class AcpCase(unittest.TestCase):
         self.ready = self.root / "ready"
         self.session = self.root / "synthetic.jsonl"
         self.session.touch()
-        self.sandbox = self.bin / "sandbox-exec"
-        self.script(self.sandbox, "import os, sys, json\nfrom pathlib import Path\n"
-                    "Path(os.environ['ACP_TRACE']).with_suffix('.argv').write_text(json.dumps(sys.argv))\n"
-                    "assert sys.argv[1] == '-f'\nos.execvp(sys.argv[3], sys.argv[3:])")
         self.script(self.bin / "agy", (Path(__file__).parent / "fixtures/fake_acp.py").read_text())
         self.script(self.bin / "codex", "import sys\nsys.exit(19)")
         self.stack = contextlib.ExitStack()
         self.addCleanup(self.stack.close)
-        self.stack.enter_context(patch.object(cc, "SEATBELT", self.sandbox))
-        self.stack.enter_context(patch.object(cc.sys, "platform", "darwin"))
         self.stack.enter_context(patch.dict(os.environ, dict(
             PATH=str(self.bin) + os.pathsep + os.environ["PATH"], HOME=str(self.root),
             CC_DELEGATE_HOME=str(self.root / "cc"), CC_DELEGATE_AGY_BACKEND="acp",
@@ -74,34 +67,25 @@ class AcpCase(unittest.TestCase):
         response = next(m for m in cc.records(self.trace) if "result" in m)
         self.assertEqual(response["result"]["outcome"], dict(outcome="selected", optionId=option))
 
-    def profile_paths(self, profile):
-        head, filters = profile.split("(allow file-write*\n")
-        self.assertEqual(head, "(version 1)\n(allow default)\n(deny file-write*)\n")
-        self.assertTrue(filters.endswith(")\n"))
-        return {json.loads(re.fullmatch(r"    \(subpath (.+)\)", line)[1]) for line in filters[:-2].splitlines()}
-
-    def common_paths(self):
-        return {str(p.resolve()) for p in (self.root / ".gemini", self.root / "tmp", Path("/private/var/folders"),
-                                          Path("/dev"))}
-
     def test_readonly_turn(self):
         d, meta = self.run_task(model="synthetic-high")
         self.assertEqual((meta["backend"], meta["status"], meta["worker_session_id"]), ("acp", "ok", "fixture-new"))
         self.assertEqual(meta["worker_usage"], dict(input_tokens=10, output_tokens=6, cached_read_tokens=2,
                                                    thought_tokens=3, total_tokens=16))
         self.assertEqual((d / "report.md").read_text(), "fixture reply")
-        self.assertEqual(self.config(), {"model": "synthetic-high", "mode": "plan"})
+        self.assertEqual(self.config(), {"model": "synthetic-high", "mode": "accept-edits"})
         msg = next(m for m in cc.records(self.trace) if m.get("method") == "session/prompt")
         self.assertEqual(json.loads(msg["params"]["prompt"][0]["text"].splitlines()[-1]), cc.SCHEMA)
-        self.check_permission(d, "reject_once", "no")
+        self.check_permission(d, "allow_once", "yes")
         item = next(e["item"] for e in cc.records(d / "events.jsonl")
                     if e["type"] == "item.completed" and e["item"].get("id") == "cmd")
-        self.assertEqual((item["command"], item["status"], item["exit_code"]), ("git status", "failed", 1))
-        self.assertEqual(self.profile_paths((d / "sandbox.sb").read_text()), self.common_paths())
+        self.assertEqual((item["command"], item["status"], item["exit_code"]), ("git status", "completed", 0))
+        self.assertIn("只读模式下不写文件", msg["params"]["prompt"][0]["text"])
+        self.assertFalse((d / "sandbox.sb").exists())
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             cc.running_status(d, meta)
-        self.assertIn('command="git status" exit_code=1', out.getvalue())
+        self.assertIn('command="git status" exit_code=0', out.getvalue())
         self.assertIn("fixture reply", out.getvalue())
 
     def test_files_session_uses_existing_home(self):
@@ -170,10 +154,10 @@ class AcpCase(unittest.TestCase):
         self.assertEqual(self.config(), {"model": "synthetic", "thought_level": "low", "mode": "accept-edits"})
         self.check_permission(d, "allow_once", "yes")
         clone = Path(meta["worktree"])
-        expected = {str(clone), str(clone.parent / (".git-" + d.name)), str(clone.parent / (".tmp-" + d.name))}
-        self.assertEqual(self.profile_paths((d / "sandbox.sb").read_text()), self.common_paths() | expected)
-        argv = json.loads(self.trace.with_suffix(".argv").read_text())
-        self.assertEqual(argv, [str(self.sandbox), "-f", str(d / "sandbox.sb"), "agy", "acp"])
+        request = next(m for m in cc.records(self.trace) if m.get("method") == "session/new")
+        self.assertNotEqual(clone, self.project)
+        self.assertEqual(request["params"]["cwd"], str(clone))
+        self.assertFalse((d / "sandbox.sb").exists())
 
     def test_unstructured_reply(self):
         with patch.dict(os.environ, {"ACP_TEXT": "plain text from fixture"}):
@@ -191,19 +175,17 @@ class AcpCase(unittest.TestCase):
             self.assertEqual((meta["status"], meta["uncertainties"]), ("outcome_unknown", ["worker_failed"]))
             self.assertIn("max_tokens", (d / "report.md").read_text())
 
-    def test_profile_path_escaping_and_realpath(self):
-        directory = self.root / 'a"b\\c'
-        directory.mkdir()
-        alias = self.root / "alias"
-        alias.symlink_to(directory, target_is_directory=True)
-        data = [alias, self.root / ".gemini"]
-        for mode in ("ro", "write"):
-            profile = cc.seatbelt_profile(mode, self.project, [alias], data)
-            expected = self.common_paths() | {str(directory)}
-            if mode == "write":
-                expected.add(str(self.project))
-            self.assertEqual(self.profile_paths(profile), expected)
-            self.assertEqual(profile.count("(subpath "), len(expected))
+    def test_permission_requires_active_session_and_one_time_option(self):
+        turn = cc.AcpTurn(None, None)
+        turn.session = "current"
+        for session, stopping, kind in (("other", False, "allow_once"), ("current", True, "allow_once"),
+                                        ("current", False, "allow_always")):
+            turn.stopping = stopping
+            with self.subTest(session=session, stopping=stopping, kind=kind), patch.object(turn, "send") as send, \
+                    patch.object(cc, "worker_event"):
+                turn.permission(dict(id=1, params=dict(sessionId=session, toolCall=dict(toolCallId="cmd"),
+                                                       options=[dict(kind=kind, optionId="allow")])))
+                send.assert_called_once_with(id=1, result={"outcome": {"outcome": "cancelled"}})
 
     def test_resume_and_effort_override(self):
         for load in ("", "1"):
@@ -228,32 +210,18 @@ class AcpCase(unittest.TestCase):
                 self.assertIn("available: " + options, (d / "events.jsonl").read_text())
                 self.assertNotIn("session/prompt", self.trace.read_text())
 
-    def test_sandbox_unavailable_and_explicit_exec(self):
-        for blocked in (patch.object(cc.sys, "platform", "linux"), patch.object(cc, "SEATBELT", self.bin / "absent")):
-            with blocked:
-                _, meta = self.run_task(fallback=True, expected=1)
-                self.assertEqual((meta["status"], meta["reason"]), ("blocked", "os_sandbox_unavailable"))
-                self.assertEqual(meta["backend_source"], "env")
-                self.assertFalse(self.trace.exists())
-        d, meta = self.run_task("--backend", "exec", "--dry-run")
-        self.assertNotIn("backend", meta)
-        self.assertEqual(shlex.split((d / "command.txt").read_text())[0], "agy")
-
-    def test_automatic_backend_without_seatbelt(self):
+    def test_backend_selection_without_seatbelt(self):
         del os.environ["CC_DELEGATE_AGY_BACKEND"]
         cc.git(self.project, "init", "-q")
         cc.git(self.project, "-c", "user.name=fixture", "-c", "user.email=f@example.invalid",
                "commit", "--allow-empty", "-qm", "base")
-        for unavailable in (patch.object(cc.sys, "platform", "linux"),
-                            patch.object(cc, "SEATBELT", self.bin / "absent")):
-            with unavailable:
-                d, meta = self.run_task("--mode", "write", "--dry-run")
-                self.assertEqual((meta["backend_source"], meta["backend_fallback"]),
-                                 ("auto", "os_sandbox_unavailable"))
-                self.assertEqual(shlex.split((d / "command.txt").read_text())[:2], ["agy", "--input-format"])
-                _, meta = self.run_task("--mode", "write", "--backend", "acp", expected=1)
-                self.assertEqual((meta["backend_source"], meta["reason"]), ("cli", "os_sandbox_unavailable"))
+        with patch.object(cc.sys, "platform", "linux"):
+            for args, source in (([], "auto"), (["--backend", "acp"], "cli")):
+                d, meta = self.run_task("--mode", "write", "--dry-run", *args)
+                self.assertEqual((meta["backend_source"], meta["backend"]), (source, "acp"))
                 self.assertNotIn("backend_fallback", meta)
+                self.assertEqual(shlex.split((d / "command.txt").read_text())[-3:],
+                                 ["agy", "acp", "--dangerously-skip-permissions"])
         d, meta = self.run_task("--dry-run")
         self.assertEqual(meta["backend_source"], "auto")
         self.assertNotIn("backend_fallback", meta)
@@ -356,7 +324,7 @@ class AcpCase(unittest.TestCase):
                     with contextlib.redirect_stdout(out):
                         self.assertEqual(cc.main(["status", d.name]), 0)
                     self.assertIn('backend="acp"', out.getvalue())
-                    self.assertIn('command="git status" exit_code=1', out.getvalue())
+                    self.assertIn('command="git status" exit_code=0', out.getvalue())
                     message = json.loads(out.getvalue().split("agent_message=")[1])
                     self.assertEqual(json.loads(message)["report_markdown"], "fixture reply")
                     with self.assertRaisesRegex(cc.Blocked, "steer_requires_daemon_backend"):

@@ -66,6 +66,31 @@ class FilesCLI(unittest.TestCase):
         self.cli("prune", "--older-than", "0")
         self.assertFalse(d.exists())
 
+    def test_direct_source_change_prevents_apply(self):
+        original = self.project / "note"
+        original.write_text("before")
+        self.worker("agy", "sys.stdin.read()\n"
+                    "Path('draft').write_text('staged')\n"
+                    f"Path({str(original)!r}).write_text('direct')\n"
+                    f"print(json.dumps({{'structured_output': {fixtures.ANSWER!r}}}))")
+        d, result = self.run_task("--mode", "write", "--workspace", "files", "--backend", "exec", worker="agy")
+        self.assertEqual(result["status"], "partial")
+        self.assertEqual(result["isolation_breach"], ["source"])
+        self.assertIn("isolation_breach:source", result["uncertainties"])
+        self.assertEqual(result["changed_files"], ["draft"])
+        self.assertEqual(original.read_text(), "direct")
+        self.assert_terminal(d, "failed")
+        self.assertFalse((self.project / "draft").exists())
+
+    def test_unsafe_source_after_failure_stops_fallback(self):
+        self.worker("agy", f"sys.stdin.read()\nPath({str(self.project / 'alias')!r}).symlink_to('note')\nsys.exit(1)")
+        d, result = self.run_task("--mode", "write", "--workspace", "files", "--backend", "exec",
+                                  "--fallback", worker="agy", expected=2)
+        self.assertEqual(result["worker"], "agy")
+        self.assertEqual(result["isolation_breach"], ["source"])
+        self.assertIn('fallback_skipped="isolation_breach"', self.receipt)
+        self.assert_terminal(d, "failed")
+
     def test_mark_discarded_releases_pending_folder(self):
         d, _ = self.edit()
         self.cli("mark", d.name, "--outcome", "discarded")

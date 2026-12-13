@@ -98,6 +98,17 @@ def _scan(root, sensitive):
     return files, directories
 
 
+def source_state(project, sensitive):
+    """Keep the source fingerprint in the supervisor, outside the worker's files."""
+    with _directory(project) as root:
+        files, directories = _scan(root, sensitive)
+        # A copy-on-write split can update ctime on an otherwise untouched original.
+        directory = os.fstat(root)
+        entries = {key: (st.st_dev, st.st_ino, st.st_mode, st.st_size, st.st_mtime_ns)
+                   for key, st in files.items()}
+        return (directory.st_dev, directory.st_ino), directories, entries
+
+
 def _identity(info):
     return (info.st_dev, info.st_ino, info.st_mode, info.st_size, info.st_nlink,
             info.st_ctime_ns, info.st_mtime_ns)

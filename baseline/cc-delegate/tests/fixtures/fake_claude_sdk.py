@@ -88,7 +88,8 @@ class ClaudeSDKClient:
 
     async def connect(self, prompt=None):
         trace("connect", session=self.session, cwd=str(self.options.cwd), model=self.options.model,
-              cli_path=str(self.options.cli_path), permission_mode=self.options.permission_mode)
+              cli_path=str(self.options.cli_path), permission_mode=self.options.permission_mode,
+              tools=getattr(self.options, "tools", None), callback=callable(self.options.can_use_tool))
         if prompt is not None:
             await self.query(prompt)
 

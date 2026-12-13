@@ -25,7 +25,7 @@ def choices(key, values):
     return dict(id=key, type="select", options=[dict(value=v, name=v) for v in values])
 
 
-assert sys.argv[1:] == ["acp"]
+assert sys.argv[1:] == ["acp", "--dangerously-skip-permissions"]
 options = [choices("model", ["synthetic", "synthetic-high"]), choices("thought_level", ["low", "high"]),
            choices("mode", ["plan", "accept-edits"])]
 session = "fixture-new"

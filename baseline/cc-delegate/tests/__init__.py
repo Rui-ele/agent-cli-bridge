@@ -9,7 +9,7 @@ os.environ.pop("CC_DELEGATE_BRIEF_CHECK", None)
 
 def temp_workspace(case):
     # Keep all writes inside the checkout, including when the outer sandbox excludes
-    # system temp. Seatbelt also allows system temp independently of the workspace.
+    # system temp.
     parent = Path(__file__).resolve().parents[1] / ".test-tmp"
     parent.mkdir(exist_ok=True)
     temp = tempfile.TemporaryDirectory(dir=parent)
