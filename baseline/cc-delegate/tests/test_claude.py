@@ -3,7 +3,6 @@ import io
 import json
 import os
 from pathlib import Path
-import re
 import subprocess
 import sys
 import time
@@ -28,15 +27,9 @@ class ClaudeCase(unittest.TestCase):
         self.session = self.root / "session.jsonl"
         self.session.touch()
         self.trace = self.root / "trace"
-        sandbox = self.bin / "sandbox-exec"
-        sandbox.write_text(f"#!{sys.executable}\nimport os, sys\nfrom pathlib import Path\n"
-                           "assert sys.argv[1] == '-f'\n"
-                           "Path(os.environ['FIXTURE_TRACE'] + '.profile').write_text(sys.argv[2])\n"
-                           "os.execvp(sys.argv[3], sys.argv[3:])\n")
         self.claude = self.bin / "claude"
         self.claude.write_text(f"#!{sys.executable}\n" + (Path(__file__).parent / "fixtures/fake_claude.py").read_text())
-        for path in (sandbox, self.claude):
-            path.chmod(0o700)
+        self.claude.chmod(0o700)
         self.removed = ("CLAUDECODE", "CLAUDE_PID", "CLAUDE_EFFORT", "CLAUDE_AGENT_SDK_TEST",
                         "CLAUDE_PREVIEW_TEST", "CLAUDE_CODE_SIMPLE", "CLAUDE_CODE_SESSION_ID")
         self.kept = dict(CLAUDE_CODE_USE_BEDROCK="fixture", CLAUDE_CODE_OAUTH_TOKEN="fake-token",
@@ -46,8 +39,6 @@ class ClaudeCase(unittest.TestCase):
             CC_DELEGATE_HOME=str(self.root / "cc"), CC_DELEGATE_DEPTH="1", FIXTURE_TRACE=str(self.trace),
             GIT_CEILING_DIRECTORIES=str(self.root), GIT_CONFIG_NOSYSTEM="1",
             GIT_CONFIG_GLOBAL=os.devnull, **dict.fromkeys(self.removed, "parent"), **self.kept), clear=True))
-        stack.enter_context(patch.object(cc, "SEATBELT", sandbox))
-        stack.enter_context(patch.object(cc.sys, "platform", "darwin"))
         stack.enter_context(patch.object(cc, "start_net_monitor", return_value=None))
         self.args = ["run", "--to", "claude", "--model", "fixture", "--project-dir", str(self.project),
                      "--cc-session", str(self.session), "--task", "fixture task"]
@@ -59,37 +50,6 @@ class ClaudeCase(unittest.TestCase):
         self.receipt = out.getvalue()
         d = Path(json.loads(self.receipt.splitlines()[-1].split("=", 1)[1]))
         return d, json.loads((d / "result.json").read_text())
-
-    def check_profile(self, d, config, extra=()):
-        self.assertEqual(self.trace.with_suffix(".profile").read_text(), str(d / "sandbox.sb"))
-        text = (d / "sandbox.sb").read_text()
-        prefix = "(version 1)\n(allow default)\n(deny file-write*)\n(allow file-write*\n"
-        self.assertTrue(text.startswith(prefix))
-        paths, regexes = [], []
-        allows, _, denials = text[len(prefix):].partition("\n(deny ")
-        self.assertTrue(denials)
-        for line in allows[:-1].splitlines():
-            kind, literal = re.fullmatch(r"    \((subpath|regex) (.*)\)", line).groups()
-            (paths if kind == "subpath" else regexes).append(json.loads(literal))
-        states = ("sessions session-env shell-snapshots state cache file-history todos plans "
-                  "debug statsig telemetry backups paste-cache ide").split()
-        worker_env = json.loads(self.trace.read_text())["env"]
-        scratch = Path(worker_env["TMPDIR"])
-        self.assertEqual(worker_env["CLAUDE_CODE_TMPDIR"], str(scratch))
-        self.assertNotEqual(scratch, self.tmp)
-        if not extra:
-            self.assertEqual(scratch.parent, d)
-            self.assertIn(f"(deny file-write* (literal {json.dumps(str(scratch))}))", text)
-        cwd = extra[0] if extra else self.project
-        expected = {config / s for s in states} | {
-            scratch, Path("/dev"), config / "projects" / cc.claude_project_name(cwd), *extra}
-        self.assertCountEqual(paths, map(str, (p.resolve() for p in expected)))
-        pattern, = regexes
-        for suffix in ("", ".lock", ".backup"):
-            self.assertTrue(re.match(pattern, str(self.home / (".claude.json" + suffix))))
-        for wrong in (self.home / "xclaude.json", self.home / ".claudeXjson", self.root / ".claude.json"):
-            self.assertIsNone(re.search(pattern, str(wrong)))
-        self.assertIsNone(re.search(pattern, "prefix" + str(self.home / ".claude.json")))
 
     def test_readonly(self):
         outside = self.root / "file"
@@ -108,14 +68,13 @@ class ClaudeCase(unittest.TestCase):
         self.assertEqual(trace["stdin"], (d / "package.md").read_text())
         self.assertEqual(trace["argv"], ["-p", "--model", "fixture", "--output-format", "stream-json", "--verbose",
                          "--json-schema", (d / "schema.json").read_text(), "--permission-prompts", "none",
-                         "--settings", '{"sandbox":{"enabled":false}}', "--permission-mode", "dontAsk",
-                         "--allowedTools", "Read", "Grep", "Glob", "Bash", "WebSearch", "WebFetch",
+                         "--settings", '{"sandbox":{"enabled":false}}', "--permission-mode", "bypassPermissions",
                          "--add-dir", str(self.root), "--effort", "high", "--resume", "old-session"])
         self.assertFalse(set(self.removed).intersection(trace["env"]))
         self.assertEqual({k: trace["env"][k] for k in self.kept}, self.kept)
         self.assertEqual(trace["env"]["CC_DELEGATE_DEPTH"], "2")
         self.assertFalse(Path(trace["env"]["TMPDIR"]).exists())
-        self.check_profile(d, Path(self.kept["CLAUDE_CONFIG_DIR"]))
+        self.assertFalse((d / "sandbox.sb").exists())
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             cc.running_status(d, meta)
@@ -147,7 +106,7 @@ class ClaudeCase(unittest.TestCase):
         d, meta = self.run_task("--mode", "write", "--backend", "exec", "--model", "fixture[1m]")
         clone = Path(meta["worktree"])
         scratch = clone.parent / (".tmp-" + d.name)
-        self.check_profile(d, self.home / ".claude", [clone, clone.parent / (".git-" + d.name), scratch])
+        self.assertFalse((d / "sandbox.sb").exists())
         trace = json.loads(self.trace.read_text())
         self.assertEqual(trace["argv"][-2:], ["--permission-mode", "bypassPermissions"])
         self.assertEqual(trace["env"]["TMPDIR"], str(scratch))
@@ -164,16 +123,18 @@ class ClaudeCase(unittest.TestCase):
         self.assertEqual(env["CLAUDE_CODE_TMPDIR"], str(d / "scratch"))
         self.assertEqual(meta["workspace_phase"], "no_changes")
 
-    def test_linked_worktree_protects_original_paths_with_spaces(self):
+    def test_linked_worktree_detects_direct_edit_with_spaces(self):
         cc.git(self.project, "init", "-q")
         cc.git(self.project, "-c", "user.name=fixture", "-c", "user.email=f@example.invalid",
                "commit", "--allow-empty", "-qm", "base")
         linked = self.root / "linked checkout "
         cc.git(self.project, "worktree", "add", "-q", "--detach", str(linked))
-        d, _ = self.run_task("--project-dir", str(linked), "--mode", "write")
-        profile = (d / "sandbox.sb").read_text()
-        for path in (linked, self.project / ".git"):
-            self.assertIn(f"(deny file-write* (subpath {json.dumps(str(path))}))", profile)
+        with patch.dict(os.environ, FIXTURE_EDIT_SOURCE=str(linked / "unexpected")):
+            d, result = self.run_task("--project-dir", str(linked), "--mode", "write")
+        self.assertEqual(result["isolation_breach"], ["status"])
+        self.assertEqual(result["status"], "partial")
+        self.assertNotEqual(Path(result["worktree"]), linked)
+        self.assertFalse((d / "sandbox.sb").exists())
 
     def test_claude_project_name_matches_utf16_and_long_path_suffix(self):
         self.assertEqual(cc.claude_project_name("/test/V.1🚗"), "-test-V-1--")
@@ -252,10 +213,9 @@ class ClaudeCase(unittest.TestCase):
         self.assertFalse(events.loop_warning)
 
     def test_unavailable(self):
-        for change in (patch.object(cc.sys, "platform", "linux"), patch.object(cc, "SEATBELT", self.bin / "absent")):
-            with change:
-                _, meta = self.run_task(expected=1)
-                self.assertEqual((meta["status"], meta["reason"]), ("blocked", "os_sandbox_unavailable"))
+        with patch.object(cc.sys, "platform", "linux"):
+            _, meta = self.run_task("--dry-run")
+            self.assertEqual(meta["status"], "dry_run")
         self.claude.unlink()
         _, meta = self.run_task(expected=1)
         self.assertEqual(meta["status"], "failed")
@@ -269,18 +229,17 @@ class ClaudeCase(unittest.TestCase):
 
     def test_control(self):
         # A separate supervisor keeps its signal handlers on the main thread.
-        script = ("import sys; from pathlib import Path; import cc_delegate as c; "
-                  "c.sys.platform='darwin'; c.SEATBELT=Path(sys.argv.pop(1)); "
+        script = ("import sys; import cc_delegate as c; "
                   "c.start_net_monitor=lambda pid: None; sys.exit(c.main())")
         with patch.dict(os.environ, {"FIXTURE_SCENARIO": "wait"}):
-            proc = subprocess.Popen([sys.executable, "-c", script, str(cc.SEATBELT), *self.args],
+            proc = subprocess.Popen([sys.executable, "-c", script, *self.args],
                                     cwd=Path(cc.__file__).parent, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         try:
             deadline = time.monotonic() + 5
             while not self.trace.with_suffix(".ready").exists() and proc.poll() is None and time.monotonic() < deadline:
                 time.sleep(.02)
             self.assertTrue(self.trace.with_suffix(".ready").exists())
-            d = Path(self.trace.with_suffix(".profile").read_text()).parent
+            d = Path(json.loads(self.trace.read_text())["env"]["TMPDIR"]).parent
             with contextlib.redirect_stdout(io.StringIO()) as out:
                 self.assertEqual(cc.main(["status", d.name]), 0)
                 self.assertIn('command="git status" exit_code=1', out.getvalue())

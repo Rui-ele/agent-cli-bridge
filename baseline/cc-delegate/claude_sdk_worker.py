@@ -293,14 +293,12 @@ class Session:
 
     async def run(self, prompt):
         args = self.args
-        tools = ["Read", "Grep", "Glob", "Bash", "WebSearch", "WebFetch"]
-        if args.mode == "write":
-            tools += ["Edit", "Write"]
+        ask = args.approval == "ask"
         options = self.sdk.ClaudeAgentOptions(
             cwd=args.cwd, cli_path=args.cli_path, model=args.model, resume=args.resume,
             effort=args.effort, add_dirs=args.add_dir, include_partial_messages=True,
-            tools=tools, allowed_tools=tools if args.approval == "auto" else [],
-            permission_mode="default", can_use_tool=self.permission, setting_sources=[], verbatim_prompts=True,
+            permission_mode="default" if ask else "bypassPermissions",
+            can_use_tool=self.permission if ask else None, setting_sources=[], verbatim_prompts=True,
             settings='{"sandbox":{"enabled":false}}', strict_mcp_config=True,
             output_format={"type": "json_schema", "schema": json.loads((args.run_dir / "schema.json").read_text())},
         )
@@ -342,7 +340,6 @@ def main():
     parser.add_argument("--cwd", required=True)
     parser.add_argument("--cli-path", required=True)
     parser.add_argument("--model", required=True)
-    parser.add_argument("--mode", required=True, choices=("ro", "write"))
     parser.add_argument("--resume")
     parser.add_argument("--effort")
     parser.add_argument("--add-dir", action="append", default=[])

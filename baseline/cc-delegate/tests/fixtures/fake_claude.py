@@ -24,6 +24,8 @@ for n in range(3 if scenario == "loop" else 1):
     emit("user", message={"content": [
         {"type": "tool_result", "tool_use_id": str(n), "is_error": True,
          "content": [{"type": "text", "text": "synthetic error"}]}]})
+if os.getenv("FIXTURE_EDIT_SOURCE"):
+    Path(os.environ["FIXTURE_EDIT_SOURCE"]).write_text("unexpected")
 if scenario == "wait":
     signal.signal(signal.SIGINT, lambda *_: sys.exit(0))
     trace.with_suffix(".ready").touch()

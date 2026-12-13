@@ -2,7 +2,9 @@
 
 Claude Code（CC）和 Codex 都可以把代码审阅、调研或修改任务交给本机的 agent CLI，再收回结果。两个发起方共用标准库脚本 [cc_delegate.py](baseline/cc-delegate/cc_delegate.py)。Codex 调 Claude Code 时，单独的 worker 使用 Anthropic 官方 Python Agent SDK。
 
-从 CC 发起的委托已在两台 Mac 上实测，接单方包括 Codex、另一个 Claude Code 和 Antigravity CLI（agy）。Codex 发起时加 `--caller codex`，可调 Claude Code 或 agy。agy 发起的委托还有待实现。
+从 CC 发起时，接单方可以是 Codex、另一个 Claude Code 或 Antigravity CLI（agy）。Codex 发起时加 `--caller codex`，可调 Claude Code 或 agy。agy 发起的委托还有待实现。
+
+**只委托给可信的接单方。** 三家驱动都以发起进程的系统权限运行，可以调用本机程序、修改工作区外的文件和联网。默认的 `--mode ro` 只在任务说明里要求不写文件，脚本不提供只读沙箱。
 
 ## 让 Claude Code 帮你装
 
@@ -16,7 +18,7 @@ Claude Code（CC）和 Codex 都可以把代码审阅、调研或修改任务交
 
 ## 前提
 
-- **macOS**。脚本用到 `fcntl`，原生 Windows 跑不了。`--to claude` 和 agy 的 ACP 后端靠 macOS 自带的 `/usr/bin/sandbox-exec` 限制写入，Linux 上会以 `os_sandbox_unavailable` 拒绝；Linux 上只能用 `--to codex` 和 `--to agy --backend exec`。
+- **macOS 或 Linux**。脚本依赖 `fcntl`，原生 Windows 跑不了。各驱动都不再要求 macOS 的 `sandbox-exec`。Linux 上的真实 CLI 组合尚未验证。
 - **Python 3.10 或更高**。macOS 自带的 `/usr/bin/python3` 是 3.9，跑不了（脚本会提示版本不够并退出）。没有开发工具的 Mac，最简单的是从 [python.org](https://www.python.org/downloads/macos/) 下载安装包；装过 Homebrew 的可以 `brew install python`。装完新开一个终端，`python3 --version` 应显示 3.10 或更高。
 - **git**。默认写入模式要求仓库有至少一个提交。普通文件夹使用下文的 `--workspace files`。
 - **至少一个接单方的 CLI，已装好并登录**：
@@ -88,7 +90,7 @@ export CC_DELEGATE_SDK_PYTHON="$HOME/.local/share/cc-delegate/sdk-venv/bin/pytho
 
 `CC_DELEGATE_SDK_PYTHON` 的相对路径从发起命令的目录解析。脚本在创建克隆前检查该解释器能否加载 SDK。
 
-SDK 复用本机已登录的 `claude`。`run` 在启动时输出 `task_id`。每个任务持有一个 `ClaudeSDKClient`，可以从另一个命令读取进度、发送消息和处理权限请求。需要由发起方处理工具审批时加 `--approval ask`，用 `status` 查看待审批工具、输入和请求 ID，再用 `approve` 或 `deny` 回答。写入继续受独立克隆和 macOS Seatbelt 约束。
+SDK 复用本机已登录的 `claude`。`run` 在启动时输出 `task_id`。每个任务持有一个 `ClaudeSDKClient`，可以从另一个命令读取进度、发送消息和处理权限请求。默认使用 `bypassPermissions`。需要由发起方处理工具审批时加 `--approval ask`，用 `status` 查看待审批工具、输入和请求 ID，再用 `approve` 或 `deny` 回答。此时使用 `default` 模式，仅当 SDK 请求审批时才会等待答复。
 
 要在看过第一轮结果后再决定追问什么，给 `run` 加 `--keep-open`。当 `status` 显示 `state="idle"` 和本轮摘要时，可以用 `queue` 开下一轮，也可以用 `finish` 交付。期间客户端、任务名额和写入克隆持续保留。每轮结果记在任务目录的 `events.jsonl` 中，最终报告取最后一轮，分支交付包含整个任务的提交。中断会停止当前轮，已执行的工具操作仍然保留。结束后再接着改，用 `--resume <worker_session_id>` 恢复对话，并用原目标分支 `--onto` 或上次结果 `--base` 选择代码起点。
 
@@ -115,7 +117,7 @@ python3 "$delegate" apply TASK_ID
 python3 "$delegate" rollback TASK_ID
 ```
 
-`status` 的 `workspace_phase` 显示交付阶段。任务成功或部分完成时，有文件改动就进入 `pending_apply`，没有改动就进入 `no_changes`。失败或取消的任务进入 `failed`，即使接单方已改动副本。`no_changes` 和 `failed` 都会拒绝 `apply`，并按默认七天规则清理。
+`status` 的 `workspace_phase` 显示交付阶段。任务成功或部分完成且原目录检查通过时，有文件改动就进入 `pending_apply`，没有改动就进入 `no_changes`。失败、取消或检测到越界的任务进入 `failed`，即使接单方已改动副本。`no_changes` 和 `failed` 都会拒绝 `apply`，并按默认七天规则清理。
 
 `apply` 在目录锁内核对全部受影响路径，发现冲突会列出路径并整批停止。通过后先备份原件，再逐项删除或用同目录临时文件原子替换，完成后显示 `applied`。`rollback` 同样先检查全部路径，遇到写回后的用户编辑就停止，回退完成后显示 `rolled_back`。
 
@@ -125,7 +127,9 @@ python3 "$delegate" rollback TASK_ID
 
 第一版按整目录处理普通文件，不接收 `--include`、`--base`、`--onto` 或 `--resume`。Git 仓库及其子目录沿用默认分支交付。空目录和目录权限不单独交付。符号链接、硬链接、特殊文件、嵌套的 `.git` 和命中敏感路径规则的文件会使任务停止。为兼容不同文件系统，路径须使用 UTF-8，不支持仅大小写或 Unicode 规范形式不同的异名，以及文件与目录互换。默认文件数和目录数各最多 10,000，总大小最多 1 GiB，可通过 `CC_DELEGATE_FILES_MAX_COUNT`、`CC_DELEGATE_FILES_MAX_BYTES` 调整。
 
-普通文件夹容易混有私人资料，委托前请核对整个目录的内容。沙箱只限制写入，接单方仍能读取工作区以外的文件。Codex 不套沙箱，权限与发起它的 CC 相同（它的原生沙箱会让 Blender 这类需要显卡的程序启动即崩），工作区隔离只靠任务副本和事后的越界检查。agy 和 Claude 的两种后端都要求 macOS Seatbelt，继承调用方的 `HOME` 和 XDG 环境，以便找到已有登录状态。agy 可写 `~/.gemini`，Claude 可写其常用状态目录、当前工作区对应的 `projects` 子目录和 `~/.claude.json` 及其原子更新文件。两者的项目改动和临时文件分别写入任务的 `work/` 与 `scratch/`，原目录、基线和回执受写保护。
+委托前请核对整个文件夹的内容。接单方在 `work/` 中工作，临时目录为 `scratch/`，沿用发起方的 `HOME` 和 XDG 环境。原目录、基线和回执没有系统级写保护。
+
+脚本在接单方运行前后比较原目录的路径、文件标识、权限、大小和修改时间。如果发现变化或无法复查，就在回执里标记 `isolation_breach:source`，将交付阶段设为 `failed` 并拒绝 `apply`。其他程序同时编辑也会触发这项检查。检查可能漏掉元数据未变的修改，不会撤销对原件的直接写入。`rollback` 只能回退由 `apply` 写回的改动。
 
 ## 默认行为和边界
 
@@ -138,11 +142,11 @@ python3 "$delegate" rollback TASK_ID
 - 同一系统用户下的其他会话也能凭 `task_id` 控制任务。
 - `CC_DELEGATE_SDK_PYTHON` 指向的解释器以宿主权限运行。请指向你自己创建并信任的环境，避免使用待审项目里的 `.venv`。
 - **发出去的上下文**：由 CC 发起时默认 `--context session`，把 CC 当前的对话（从最近一次压缩摘要开始）连同任务文本、固定规则和适用的作业规则一起交给接单方；审阅（`--kind review`）默认 `none`，免得审阅者带上 CC 的倾向。`none` 和 `scoped` 档会自动附上用户最近的原话（约 8000 字以内，一字不改），并告诉接单方：任务说明和原话不一致时以原话为准；`--no-user-words` 可关掉。`--include FILE` 只附上文件的路径和开头几行，接单方需要时会自己去读全文。会话按 `CLAUDE_CODE_SESSION_ID` 定位到发起的那个 CC 会话，取不到时才选该项目最新的会话。由 Codex 发起时，按上节选取 Codex 会话。两者打包前都会脱敏常见的密钥格式，普通业务内容会保留。
-- **只读和写入**：`--mode ro` 限制接单方修改项目文件；对 Codex 来说这只是任务说明里的要求，没有沙箱强制，事后的越界检查（`isolation_breach`）仍然生效。Claude 需要在 `~/.claude/projects/<项目>/` 写入自己的会话记录，因此只读任务也能改动该目录下其他 CC 会话的记录。默认的 Git 写入模式在项目旁边的 `../.wt-delegate/<task_id>` 建一个独立克隆，接单方只在克隆里改，你的工作区和分支不会被直接改动。结束后，脚本把提交取回主仓库的 `delegate/<task_id>` 分支；加了 `--onto <已有功能分支>` 时，还会把该分支快进到这个提交。不能是快进、该分支在别的 worktree 里检出、或者 `main`/`master` 时，脚本拒绝移动分支。回执里给出 `rollback` 回退命令。
+- **只读任务**直接在指定目录运行。脚本在任务说明里写明「只读模式下不写文件」。三家驱动在只读和写入模式下都能执行命令，脚本不对只读任务做 Git 越界检查。
+- **Git 写入任务**在项目旁的 `../.wt-delegate/<task_id>` 独立克隆中运行。结束后，脚本把提交取回主仓库的 `delegate/<task_id>` 分支。若发现原仓库的分支、引用或工作区状态出现无法解释的变化，回执会标出 `isolation_breach`，跳过 `--onto`，不会撤销原仓库里的改动。没有越界时，`--onto <已有功能分支>` 可将该分支快进到交付提交，回执提供 `rollback` 命令。不能快进、在其他 worktree 中检出或目标是 `main`、`master` 时，脚本拒绝移动分支。
 - **并发名额**。同一仓库默认允许 4 个写入任务同时运行，只读任务默认不限。名额满时，`run` 会输出任务号和 `status="queued"`。可以用 `status` 查看排队状态，用 `cancel` 或 Ctrl-C 取消。排队不保证先到先得。拿到名额后才创建克隆或工作区并启动接单方。默认最多等 30 分钟，到期仍无名额就返回 `repository_readers_busy` 或 `repository_writers_busy`。带 `--onto` 的任务在取号前就独占目标分支，冲突时立即返回 `onto_branch_busy`。`--workspace files` 的同目录写入冲突仍立即返回 `files_workspace_busy`。
-- **Claude 的登录过期后，沙箱里刷新不了**：`--to claude` 在沙箱里运行，过期的登录令牌没法自动刷新，委托会报 401（`OAuth access token has expired`）。在终端里直接运行一次 `claude -p "say ok"` 刷新登录，再重新委托即可。原因推测是刷新要写钥匙串，被沙箱挡住了，未核实。
-- **沙箱只管写，不管读和联网**：接单方能读到你账号能读的所有文件，也能联网。含密钥或凭据的仓库，建议只交给你信任的接单方，或者不要委托。
-- **失败改派默认关闭**：agy 失败或卡死时，可以自动改派给 Codex 重跑，用 `--fallback` 或环境变量 `CC_DELEGATE_AGY_FALLBACK=1` 开启。开启后材料会发给另一家，也会多花一份额度。
+- **凭据与对外操作**。任务说明禁止读取 `.env`、密钥或凭据文件，禁止向网页表单或外部接口提交本地内容。发消息、付款或删除原件须有用户明确授权。agy 的 `exec` 后端还会把 `~/.ssh`、`~/.aws` 等路径加入 `read_file` 拒绝列表。ACP 没有同一套 `--settings` 参数。文件工具规则无法阻止通过 shell 读取文件。
+- **失败改派默认关闭**：agy 失败或卡死时，可以自动改派给 Codex 重跑，用 `--fallback` 或环境变量 `CC_DELEGATE_AGY_FALLBACK=1` 开启。开启后材料会发给另一家，也会多花一份额度。已检测到越界时不自动改派。
 - **委托深度**：worker 里再往下委托最多两层（`CC_DELEGATE_MAX_DEPTH`）。
 - **本机会留下的东西**：
   - `~/.claude/delegate-runs/<task_id>/`：发出去的完整任务包、事件流、回执和报告；
@@ -176,8 +180,8 @@ python3 "$delegate" rollback TASK_ID
 | 接单方 | 后端 | 说明 |
 | --- | --- | --- |
 | Codex | `exec`（默认）、`daemon` | `daemon` 连本机 Codex 守护进程，冷启动更快，支持 `steer`，任务会出现在 Codex 客户端的会话列表里；连不上时自动退回 `exec` |
-| agy | `exec`（即 `agy -p`）、`acp` | 写入任务默认走 `acp`（外套 Seatbelt 沙箱，能正常 git 提交）；只读任务默认 `agy -p` |
-| Claude | `sdk`、`print` | Codex 发起默认使用官方 SDK；CC 发起默认使用原有 print 驱动。两者都通过 Seatbelt 启动本机 Claude CLI |
+| agy | `exec`（即 `agy -p`）、`acp` | 只读默认 `exec`，写入默认 `acp`。两者都传 `--dangerously-skip-permissions`。ACP 设为 `accept-edits`，若仍收到当前会话的授权请求，只选 `allow_once` |
+| Claude | `sdk`、`print` | Codex 发起默认使用 SDK，CC 发起默认使用 `claude -p`。两者默认 `bypassPermissions`，不限定内置工具清单。SDK 仍单独管理设置与 MCP 配置，支持显式 `--approval ask` |
 
 | 环境变量 | 作用 |
 | --- | --- |

@@ -33,12 +33,9 @@ class ClaudeSdkCase(unittest.TestCase):
         self.python.write_text(f"#!{sys.executable}\nimport os, sys\n"
                                f"os.environ['PYTHONPATH']={str(self.modules)!r}\n"
                                "os.execv(sys.executable, [sys.executable, *[a for a in sys.argv[1:] if a != '-I']])\n")
-        self.sandbox = self.bin / "sandbox-exec"
-        self.sandbox.write_text(f"#!{sys.executable}\nimport os, sys\n"
-                                "assert sys.argv[1] == '-f'\nos.execvp(sys.argv[3], sys.argv[3:])\n")
         self.claude = self.bin / "claude"
         self.claude.write_text(f"#!{sys.executable}\n" + (fixtures / "fake_claude.py").read_text())
-        for path in (self.python, self.sandbox, self.claude):
+        for path in (self.python, self.claude):
             path.chmod(0o700)
         self.stack = contextlib.ExitStack()
         self.addCleanup(self.stack.close)
@@ -49,8 +46,6 @@ class ClaudeSdkCase(unittest.TestCase):
             "PATH": str(self.bin) + os.pathsep + os.defpath, "GIT_CEILING_DIRECTORIES": str(self.root),
             "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
         }, clear=True))
-        self.stack.enter_context(patch.object(cc, "SEATBELT", self.sandbox))
-        self.stack.enter_context(patch.object(cc.sys, "platform", "darwin"))
         self.stack.enter_context(patch.object(cc, "start_net_monitor", return_value=None))
         self.runs = cc.home() / "delegate-runs"
         self.argv = ["run", "--caller", "codex", "--to", "claude", "--project-dir", str(self.project),
@@ -82,15 +77,11 @@ class ClaudeSdkCase(unittest.TestCase):
         self.assertIn("live SDK delta", (directory / "events.jsonl").read_text())
         connected = next(e for e in self.events() if e["event"] == "connect")
         self.assertEqual((connected["model"], connected["cwd"]), ("fixture-model", str(self.project)))
-        profile = directory / "sandbox.sb"
-        launcher = Path(connected["cli_path"])
-        self.assertTrue(launcher.is_relative_to(directory))
-        self.assertIn(str(self.sandbox), launcher.read_text())
-        self.assertIn(str(profile), launcher.read_text())
-        self.assertIn(str(self.claude), launcher.read_text())
-        self.assertIn(f"(deny file-write* (subpath {json.dumps(str(self.project))}))", profile.read_text())
-        self.assertIn(f"(deny file-write* (require-all (subpath {json.dumps(str(directory.parent))}) "
-                      "(require-not (subpath ", profile.read_text())
+        self.assertEqual(connected["cli_path"], str(self.claude))
+        self.assertFalse((directory / "sandbox.sb").exists())
+        self.assertEqual(connected["permission_mode"], "bypassPermissions")
+        self.assertFalse(connected["callback"])
+        self.assertIsNone(connected["tools"])
         _, cc_result = self.run_task("--caller", "claude")
         self.assertEqual(cc_result["backend"], "print")
         self.assertTrue((self.root / "print-trace").is_file())
@@ -106,7 +97,11 @@ class ClaudeSdkCase(unittest.TestCase):
         self.assertEqual((result["status"], result["changed_files"]), ("ok", ["answer.txt"]))
         self.assertEqual(cc.git(self.project, "show", "feature:answer.txt"), "fixture answer\n")
         self.assertFalse((self.project / "answer.txt").exists())
-        self.assertIn(str(result["worktree"]), (directory / "sandbox.sb").read_text())
+        connected = next(e for e in self.events() if e["event"] == "connect")
+        self.assertEqual(connected["cwd"], result["worktree"])
+        self.assertEqual(connected["permission_mode"], "bypassPermissions")
+        self.assertIsNone(connected["tools"])
+        self.assertFalse((directory / "sandbox.sb").exists())
 
     def test_interpreter_errors_fail_before_cloning(self):
         nonexec = self.bin / "not-executable"
@@ -243,10 +238,9 @@ class ClaudeSdkCase(unittest.TestCase):
 
     @contextlib.contextmanager
     def running(self, scenario, *args):
-        script = ("import sys; from pathlib import Path; import cc_delegate as c; "
-                  "c.sys.platform='darwin'; c.SEATBELT=Path(sys.argv.pop(1)); "
+        script = ("import sys; import cc_delegate as c; "
                   "c.start_net_monitor=lambda pid:None; sys.exit(c.main())")
-        proc = subprocess.Popen([sys.executable, "-c", script, str(self.sandbox), *self.argv, *args],
+        proc = subprocess.Popen([sys.executable, "-c", script, *self.argv, *args],
                                 cwd=Path(cc.__file__).parent, env=dict(os.environ, SDK_SCENARIO=scenario),
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         try:
@@ -404,6 +398,10 @@ class ClaudeSdkCase(unittest.TestCase):
     def approval(self, command, expected_behavior):
         with self.running("approval", "--approval", "ask") as (directory, proc):
             pending = self.wait_for(lambda: next((directory / "sdk-control").glob("pending-*.json"), None), proc)
+            connected = next(e for e in self.events() if e["event"] == "connect")
+            self.assertEqual(connected["permission_mode"], "default")
+            self.assertTrue(connected["callback"])
+            self.assertIsNone(connected["tools"])
             request_id = pending.stem.removeprefix("pending-")
             status = self.call("status", directory.name)
             self.assertIn(request_id, status)

@@ -22,6 +22,38 @@ class SnapshotTests(unittest.TestCase):
     def compare(self):
         return files.compare(self.run, cc.sensitive)
 
+    def test_source_state_detects_directory_mode_and_replacement(self):
+        sub = self.project / "sub"
+        sub.mkdir(mode=0o700)
+        before = files.source_state(self.project, cc.sensitive)
+        sub.chmod(0o755)
+        self.assertNotEqual(files.source_state(self.project, cc.sensitive), before)
+        before = files.source_state(self.project, cc.sensitive)
+        (self.project / "other").mkdir()
+        sub.rmdir()
+        (self.project / "other").rename(sub)
+        sub.chmod(0o755)
+        self.assertNotEqual(files.source_state(self.project, cc.sensitive), before)
+        before = files.source_state(self.project, cc.sensitive)
+        self.project.chmod(0o750)
+        self.assertNotEqual(files.source_state(self.project, cc.sensitive), before)
+
+    def test_source_state_ignores_ctime_but_detects_edits_and_replacements(self):
+        note = self.project / "note"
+        note.write_text("before")
+        before = files.source_state(self.project, cc.sensitive)
+        note.chmod(note.stat().st_mode)
+        self.assertEqual(files.source_state(self.project, cc.sensitive), before)
+        note.write_text("after!")
+        os.utime(note, (100, 100))
+        self.assertNotEqual(files.source_state(self.project, cc.sensitive), before)
+        before = files.source_state(self.project, cc.sensitive)
+        replacement = self.project / "replacement"
+        replacement.write_text("after!")
+        os.utime(replacement, (100, 100))
+        replacement.replace(note)
+        self.assertNotEqual(files.source_state(self.project, cc.sensitive), before)
+
     def test_manifest_modes_and_frozen_change_report(self):
         (self.project / "sub").mkdir()
         original = self.project / "sub/a"
