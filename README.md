@@ -125,7 +125,7 @@ python3 "$delegate" rollback TASK_ID
 
 第一版按整目录处理普通文件，不接收 `--include`、`--base`、`--onto` 或 `--resume`。Git 仓库及其子目录沿用默认分支交付。空目录和目录权限不单独交付。符号链接、硬链接、特殊文件、嵌套的 `.git` 和命中敏感路径规则的文件会使任务停止。为兼容不同文件系统，路径须使用 UTF-8，不支持仅大小写或 Unicode 规范形式不同的异名，以及文件与目录互换。默认文件数和目录数各最多 10,000，总大小最多 1 GiB，可通过 `CC_DELEGATE_FILES_MAX_COUNT`、`CC_DELEGATE_FILES_MAX_BYTES` 调整。
 
-普通文件夹容易混有私人资料，委托前请核对整个目录的内容。沙箱只限制写入，接单方仍能读取工作区以外的文件。Codex 使用原生工作区沙箱。agy 和 Claude 的两种后端都要求 macOS Seatbelt，继承调用方的 `HOME` 和 XDG 环境，以便找到已有登录状态。agy 可写 `~/.gemini`，Claude 可写其常用状态目录、当前工作区对应的 `projects` 子目录和 `~/.claude.json` 及其原子更新文件。两者的项目改动和临时文件分别写入任务的 `work/` 与 `scratch/`，原目录、基线和回执受写保护。
+普通文件夹容易混有私人资料，委托前请核对整个目录的内容。沙箱只限制写入，接单方仍能读取工作区以外的文件。Codex 不套沙箱，权限与发起它的 CC 相同（它的原生沙箱会让 Blender 这类需要显卡的程序启动即崩），工作区隔离只靠任务副本和事后的越界检查。agy 和 Claude 的两种后端都要求 macOS Seatbelt，继承调用方的 `HOME` 和 XDG 环境，以便找到已有登录状态。agy 可写 `~/.gemini`，Claude 可写其常用状态目录、当前工作区对应的 `projects` 子目录和 `~/.claude.json` 及其原子更新文件。两者的项目改动和临时文件分别写入任务的 `work/` 与 `scratch/`，原目录、基线和回执受写保护。
 
 ## 默认行为和边界
 
@@ -138,7 +138,7 @@ python3 "$delegate" rollback TASK_ID
 - 同一系统用户下的其他会话也能凭 `task_id` 控制任务。
 - `CC_DELEGATE_SDK_PYTHON` 指向的解释器以宿主权限运行。请指向你自己创建并信任的环境，避免使用待审项目里的 `.venv`。
 - **发出去的上下文**：默认 `--context none`，发送任务文本、固定规则和适用的作业规则。`--include FILE` 只附上文件的路径和开头几行，接单方需要时会自己去读全文。由 CC 发起时，显式用 `--context scoped|session|full` 可带上 CC 对话，默认选该项目最新的 CC 会话。由 Codex 发起时，按上节选取 Codex 会话。两者打包前都会脱敏常见的密钥格式，普通业务内容会保留。
-- **只读和写入**：`--mode ro` 限制接单方修改项目文件。Claude 需要在 `~/.claude/projects/<项目>/` 写入自己的会话记录，因此只读任务也能改动该目录下其他 CC 会话的记录。默认的 Git 写入模式在项目旁边的 `../.wt-delegate/<task_id>` 建一个独立克隆，接单方只在克隆里改，你的工作区和分支不会被直接改动。结束后，脚本把提交取回主仓库的 `delegate/<task_id>` 分支；加了 `--onto <已有功能分支>` 时，还会把该分支快进到这个提交。不能是快进、该分支在别的 worktree 里检出、或者 `main`/`master` 时，脚本拒绝移动分支。回执里给出 `rollback` 回退命令。
+- **只读和写入**：`--mode ro` 限制接单方修改项目文件；对 Codex 来说这只是任务说明里的要求，没有沙箱强制，事后的越界检查（`isolation_breach`）仍然生效。Claude 需要在 `~/.claude/projects/<项目>/` 写入自己的会话记录，因此只读任务也能改动该目录下其他 CC 会话的记录。默认的 Git 写入模式在项目旁边的 `../.wt-delegate/<task_id>` 建一个独立克隆，接单方只在克隆里改，你的工作区和分支不会被直接改动。结束后，脚本把提交取回主仓库的 `delegate/<task_id>` 分支；加了 `--onto <已有功能分支>` 时，还会把该分支快进到这个提交。不能是快进、该分支在别的 worktree 里检出、或者 `main`/`master` 时，脚本拒绝移动分支。回执里给出 `rollback` 回退命令。
 - **并发名额**。同一仓库默认允许 4 个写入任务同时运行，只读任务默认不限。名额满时，`run` 会输出任务号和 `status="queued"`。可以用 `status` 查看排队状态，用 `cancel` 或 Ctrl-C 取消。排队不保证先到先得。拿到名额后才创建克隆或工作区并启动接单方。默认最多等 30 分钟，到期仍无名额就返回 `repository_readers_busy` 或 `repository_writers_busy`。带 `--onto` 的任务在取号前就独占目标分支，冲突时立即返回 `onto_branch_busy`。`--workspace files` 的同目录写入冲突仍立即返回 `files_workspace_busy`。
 - **Claude 的登录过期后，沙箱里刷新不了**：`--to claude` 在沙箱里运行，过期的登录令牌没法自动刷新，委托会报 401（`OAuth access token has expired`）。在终端里直接运行一次 `claude -p "say ok"` 刷新登录，再重新委托即可。原因推测是刷新要写钥匙串，被沙箱挡住了，未核实。
 - **沙箱只管写，不管读和联网**：接单方能读到你账号能读的所有文件，也能联网。含密钥或凭据的仓库，建议只交给你信任的接单方，或者不要委托。

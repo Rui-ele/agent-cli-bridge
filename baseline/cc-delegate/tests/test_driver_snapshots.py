@@ -37,18 +37,14 @@ class DriverSnapshots(unittest.TestCase):
         common = ["-m", "test-model", "--skip-git-repo-check", "--json", "--output-schema",
                   str(self.run_dir / "schema.json"), "-o", str(self.run_dir / "last.txt"),
                   "-c", 'approval_policy="never"']
-        writing = ["-c", "sandbox_workspace_write.writable_roots=" +
-                   json.dumps([str(self.gitdir), str(self.scratch)]),
-                   "-c", "sandbox_workspace_write.exclude_slash_tmp=true",
-                   "-c", "sandbox_workspace_write.exclude_tmpdir_env_var=true"]
         for mode, search, resume, effort in itertools.product(
                 ("ro", "write"), (False, True), (None, "session"), (None, "high")):
             with self.subTest(mode=mode, search=search, resume=resume, effort=effort):
-                sandbox = {"ro": "read-only", "write": "workspace-write"}[mode]
+                sandbox = "danger-full-access"
                 expected = (["codex"] + (["--search"] if search else []) +
                             ["exec", "-s", sandbox, "-C", str(self.cwd)] +
                             (["resume", "-c", f'sandbox_mode="{sandbox}"'] if resume else []) +
-                            common + (writing if mode == "write" else []) +
+                            common +
                             (["-c", 'model_reasoning_effort="high"'] if effort else []) +
                             (["--", "session"] if resume else []) + ["-"])
                 self.assertEqual(self.command("codex", "exec", mode, search=search,
