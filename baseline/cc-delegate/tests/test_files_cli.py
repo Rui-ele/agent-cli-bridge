@@ -66,6 +66,17 @@ class FilesCLI(unittest.TestCase):
         self.cli("prune", "--older-than", "0")
         self.assertFalse(d.exists())
 
+    @patch.dict(os.environ, CC_DELEGATE_BRIEF_CHECK="1")
+    def test_brief_audit_stays_private_after_apply_and_rollback(self):
+        self.worker("codex", "sys.stdin.read()\nPath('new').touch()\n"
+                    f"print(json.dumps({fixtures.ANSWER!r}))")
+        d, _ = self.run_task("--mode", "write", "--workspace", "files", "--kind", "code",
+                             "--task", "用户原话：添加空文件。")
+        for action in ("apply", "rollback"):
+            self.cli(action, d.name)
+            self.assertIn("验证", json.loads((d / "meta.json").read_text())["brief_gaps"])
+            self.assertNotIn("brief_gaps", json.loads((d / "result.json").read_text()))
+
     def test_direct_source_change_prevents_apply(self):
         original = self.project / "note"
         original.write_text("before")
