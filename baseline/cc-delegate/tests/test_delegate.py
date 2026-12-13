@@ -1794,6 +1794,23 @@ Path(sys.argv[sys.argv.index("-o")+1]).write_text(json.dumps(""" + repr(ANSWER) 
         self.assertNotIn("[用户] 业内都用什么工具", text)
         self.assertNotIn("[用户] peer session text", text)
 
+    def test_resume_carries_only_what_the_user_said_since(self):
+        self.worker("codex", 'sys.stdin.read()\nprint(json.dumps({"type":"thread.started","thread_id":"t1"}))\n'
+                    'Path(sys.argv[sys.argv.index("-o")+1]).write_text(json.dumps(' + repr(ANSWER) + '))')
+        self.write_rows([self.human("第一次的要求", timestamp="2000-01-01T00:00:00Z")])
+        first, data = self.run_task("--context", "none")
+        self.assertEqual(data["worker_session_id"], "t1")
+        self.write_rows([self.human("第一次的要求", timestamp="2000-01-01T00:00:00Z"),
+                         self.human("改成列全所有选项", timestamp="2999-01-01T00:00:00Z")])
+        d, _ = self.run_task("--resume", "t1")
+        text = (d / "package.md").read_text()
+        self.assertIn("## 用户在你上次接单之后说的话", text)
+        self.assertIn("> 改成列全所有选项", text)
+        self.assertNotIn("第一次的要求", text)
+        # A session this bridge never dispatched to has no known cut-off, so nothing is guessed.
+        d, _ = self.run_task("--resume", "unknown")
+        self.assertNotIn("用户", (d / "package.md").read_text().split("## 当前任务")[0].split("\n", 3)[-1])
+
     def test_user_words_keep_the_newest_within_budget(self):
         old, new = "旧" * 6000, "新" * 6000
         self.write_rows([self.human(old), self.human(new)])

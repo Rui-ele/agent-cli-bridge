@@ -443,7 +443,7 @@ def typed_by_user(row, content):
 
 
 def load_session(path, background):
-    """Returns (messages, cost, words): words are what the user typed, oldest first."""
+    """Returns (messages, cost, words): words are (timestamp, text) the user typed, oldest first."""
     messages, by_id, cost, words = [], {}, None, []
     for row in records(path):
         role = row.get("type")
@@ -461,8 +461,10 @@ def load_session(path, background):
             continue
         if role == "user":
             if typed_by_user(row, content):
-                words.append("\n".join(b["text"] for b in content if isinstance(b, dict)
-                                       and b.get("type") == "text" and isinstance(b.get("text"), str)))
+                stamp = row.get("timestamp")
+                words.append((stamp if isinstance(stamp, str) else "",
+                              "\n".join(b["text"] for b in content if isinstance(b, dict)
+                                        and b.get("type") == "text" and isinstance(b.get("text"), str))))
             elif row.get("isCompactSummary"):
                 # The caller itself works from this summary; hand over what it has, not
                 # the history it no longer sees.
@@ -810,7 +812,37 @@ USER_WORDS_HEADER = ("## 用户原话（脚本自动附上，一字未改，按�
                      "以用户原话为准，并在 summary 里写明你怎么调整的。和本任务无关的原话忽略即可。")
 
 
-def package(task, messages, includes, tier, mode, size, caller="claude", workspace=None, rules=(), words=()):
+# A resumed worker keeps its own history but never saw what the user said to the caller since.
+USER_WORDS_SINCE = ("## 用户在你上次接单之后说的话（脚本自动附上，一字未改，按时间顺序）\n"
+                    "这些话你还没看到过。下面「当前任务」是{sender}转述的，和这些话不一致时以用户的话为准，"
+                    "并在 summary 里写明你怎么调整的。和本任务无关的忽略即可。")
+
+
+def last_dispatch_time(worker_session):
+    """When the caller last handed work to this worker session, as a UTC datetime."""
+    for d in sorted((home() / "delegate-runs").glob("*/meta.json"), reverse=True):
+        try:
+            meta = json.loads(d.read_text(encoding="utf-8"))
+            if meta.get("worker_session_id") == worker_session:
+                return datetime.fromisoformat(meta["started_at"])
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+    return None
+
+
+def words_since(words, moment):
+    kept = []
+    for stamp, text in words:
+        try:
+            if datetime.fromisoformat(stamp.replace("Z", "+00:00")) > moment:
+                kept.append((stamp, text))
+        except ValueError:
+            continue
+    return kept
+
+
+def package(task, messages, includes, tier, mode, size, caller="claude", workspace=None, rules=(), words=(),
+            since=False):
     redactions = 0
 
     def clean(value):
@@ -851,8 +883,9 @@ def package(task, messages, includes, tier, mode, size, caller="claude", workspa
         pieces.append(Piece("include", f"[文件] {clean(str(p))}\n" + "\n".join(snippet.splitlines()[:5])))
     # Session and full tiers already carry the user's turns inside the conversation.
     if words and tier in ("none", "scoped"):
+        header = USER_WORDS_SINCE if since else USER_WORDS_HEADER
         kept, room = [], USER_WORDS_CHARS
-        for text in reversed([clean(w).strip() for w in words]):
+        for text in reversed([clean(w).strip() for _, w in words]):
             if not text:
                 continue
             if len(text) > room:
@@ -862,7 +895,7 @@ def package(task, messages, includes, tier, mode, size, caller="claude", workspa
             kept.append(text)
             room -= len(text)
         if kept:
-            pieces.append(Piece("user_words", USER_WORDS_HEADER.format(sender=sender) + "\n\n" +
+            pieces.append(Piece("user_words", header.format(sender=sender) + "\n\n" +
                                 "\n\n".join("> " + t.replace("\n", "\n> ") for t in reversed(kept))))
     if tier != "none":
         if tier == "scoped" and caller != "codex":
@@ -3101,8 +3134,11 @@ def run(args, driver, quiet=False, rules=None):
                 path = session_path(project, args.cc_session)
                 meta["cc_session"] = str(path) if path else None
                 messages, meta["cc_cost_before"], words = load_session(path, tier != "none")
-                if args.resume or args.no_user_words:
+                if args.no_user_words:
                     words = []
+                elif args.resume:
+                    moment = last_dispatch_time(args.resume)
+                    words = words_since(words, moment) if moment else []
             elif tier != "none":
                 path = codex_session_path(args.codex_session)
                 meta["codex_session"] = str(path)
@@ -3111,7 +3147,8 @@ def run(args, driver, quiet=False, rules=None):
             meta.update(context_window=size, window_estimated=estimated)
             files = [project / Path(p).expanduser() for p in args.include]
             prompt, count = package(task, messages, files, tier, args.mode, size, args.caller,
-                                    getattr(args, "workspace", None), rules.items(), words)
+                                    getattr(args, "workspace", None), rules.items(), words,
+                                    since=bool(args.resume))
             meta.update(package_tokens_est=math.ceil(len(prompt)/3), redactions=count)
             save_text(d / "package.md", prompt)
             if rules:
