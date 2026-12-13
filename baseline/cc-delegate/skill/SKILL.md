@@ -29,7 +29,7 @@ python3 ~/.claude/tools/cc-delegate/cc_delegate.py run --to codex|agy|claude --m
   [--resume WORKER_SESSION_ID] [--onto BRANCH | --base REF_OR_TASK_ID]
 ```
 - 用 Bash 的后台运行方式启动，等完成通知；不要轮询，也不要用 sleep。
-- 上下文默认 `none`，省略对话历史。需要带上本次对话时显式加 `--context session`；只需最近几轮时用 `scoped`；需要完整工具输入和输出时用 `full`。`--include` 只附文件路径和开头几行，接单方会自己读全文。
+- 上下文默认 `session`：接单方会看到本次对话（从最近一次压缩摘要开始）。审阅默认 `none`，不带 CC 的倾向；`none` 和 `scoped` 档脚本仍会自动附上用户最近的原话。只需最近几轮时用 `scoped`；需要完整工具输入和输出时用 `full`。`--include` 只附文件路径和开头几行，接单方会自己读全文。
 - 通用作业规则放在 `~/.agent-rules/base.md`，也可用 `CC_DELEGATE_RULES_DIR` 换目录。新任务先附通用规则，再附 `--kind` 对应的同名 Markdown 文件，全文脱敏。追问沿用会话历史。
   内置类型为 `code/review/research/other`。如需自定义类型，可创建 `edit-2.md` 并传 `--kind edit-2`，任务说明按 `other` 核对。名称只用小写字母、数字和连字符，`base` 为保留名。
   使用 UTF-8 普通文件，每个最多 20000 字节。可从回执的 `rules` 查看本次附上的规则。

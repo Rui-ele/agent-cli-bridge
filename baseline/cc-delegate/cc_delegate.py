@@ -292,6 +292,10 @@ def session_path(project, selector):
         if candidate.is_absolute() or "/" in selector or candidate.suffix or candidate.is_file():
             return safe_file(candidate)
         return safe_file(folder / (selector + ".jsonl"))
+    # Several sessions can share a project; the newest transcript may be someone else's.
+    own = folder / (os.environ.get("CLAUDE_CODE_SESSION_ID", "") + ".jsonl")
+    if own.is_file():
+        return safe_file(own)
     files = [p for p in folder.glob("*.jsonl") if p.is_file() and not sensitive(p)
              and not sensitive(p.resolve())]
     return safe_file(max(files, key=lambda p: p.stat().st_mtime_ns)) if files else None
@@ -422,13 +426,29 @@ def load_codex_session(path, tier):
     return messages
 
 
+def typed_by_user(row, content):
+    """User rows also carry tool results, notifications, peer messages and summaries."""
+    if row.get("isMeta") or row.get("isCompactSummary"):
+        return False
+    origin = row.get("origin")
+    if isinstance(origin, dict):
+        return origin.get("kind") == "human"
+    if row.get("turnOrigin") not in (None, "human"):
+        return False
+    # Terminal sessions carry no origin; harness text there starts with a tag.
+    text = REMINDER.sub("", content_text([b for b in content if isinstance(b, dict)
+                                         and b.get("type") == "text"])).strip()
+    return bool(text) and not text.startswith("<")
+
+
 def load_session(path, background):
-    messages, by_id, cost = [], {}, None
+    """Returns (messages, cost, words): words are what the user typed, oldest first."""
+    messages, by_id, cost, words = [], {}, None, []
     for row in records(path):
         role = row.get("type")
         if role == "cost-state":
             cost = row
-        if not background or role not in ("user", "assistant") or row.get("isMeta"):
+        if role not in ("user", "assistant") or row.get("isMeta"):
             continue
         msg = row.get("message")
         if not isinstance(msg, dict):
@@ -437,6 +457,18 @@ def load_session(path, background):
         if isinstance(content, str):
             content = [{"type": "text", "text": content}]
         if not isinstance(content, list):
+            continue
+        if role == "user":
+            if typed_by_user(row, content):
+                words.append("\n".join(b["text"] for b in content if isinstance(b, dict)
+                                       and b.get("type") == "text" and isinstance(b.get("text"), str)))
+            elif row.get("isCompactSummary"):
+                # The caller itself works from this summary; hand over what it has, not
+                # the history it no longer sees.
+                messages, by_id, role = [], {}, "summary"
+            else:
+                role = "notice"
+        if not background:
             continue
         mid = msg.get("id") if role == "assistant" else None
         if not isinstance(mid, str):
@@ -460,7 +492,7 @@ def load_session(path, background):
             else:
                 merged.extend(group)
         blocks[:] = merged
-    return messages, cost
+    return messages, cost, words
 
 
 def content_text(value):
@@ -770,7 +802,14 @@ def check_brief(args, task):
     args.brief_checked = True
 
 
-def package(task, messages, includes, tier, mode, size, caller="claude", workspace=None, rules=()):
+# Enough for the request and its recent corrections without burying the task.
+USER_WORDS_CHARS = 8000
+USER_WORDS_HEADER = ("## 用户原话（脚本自动附上，一字未改，按时间顺序，最后一条最新）\n"
+                     "下面「当前任务」是{sender}转述的。它和用户原话不一致、或者加了用户没提过的限制时，"
+                     "以用户原话为准，并在 summary 里写明你怎么调整的。和本任务无关的原话忽略即可。")
+
+
+def package(task, messages, includes, tier, mode, size, caller="claude", workspace=None, rules=(), words=()):
     redactions = 0
 
     def clean(value):
@@ -808,6 +847,21 @@ def package(task, messages, includes, tier, mode, size, caller="claude", workspa
         with p.open(encoding="utf-8", errors="replace") as f:
             snippet = clean(f.read(2000))
         pieces.append(Piece("include", f"[文件] {clean(str(p))}\n" + "\n".join(snippet.splitlines()[:5])))
+    # Session and full tiers already carry the user's turns inside the conversation.
+    if words and tier in ("none", "scoped"):
+        kept, room = [], USER_WORDS_CHARS
+        for text in reversed([clean(w).strip() for w in words]):
+            if not text:
+                continue
+            if len(text) > room:
+                if not kept:
+                    kept.append(text[:room] + f"…（截断 {len(text)-room} 字符）")
+                break
+            kept.append(text)
+            room -= len(text)
+        if kept:
+            pieces.append(Piece("user_words", USER_WORDS_HEADER.format(sender=sender) + "\n\n" +
+                                "\n\n".join("> " + t.replace("\n", "\n> ") for t in reversed(kept))))
     if tier != "none":
         if tier == "scoped" and caller != "codex":
             rounds = [i for i, (r, bs) in enumerate(messages) if r == "user" and
@@ -824,7 +878,8 @@ def package(task, messages, includes, tier, mode, size, caller="claude", workspa
                         continue
                     value = clean(block.get("text", "") if kind == "text" else "[image omitted]")
                     if value.strip():
-                        label = "[用户] " if role == "user" else ("[Codex] " if caller == "codex" else "[CC] ")
+                        label = {"user": "[用户] ", "summary": "[此前对话的摘要] ", "notice": "[系统消息] "}.get(
+                            role, "[Codex] " if caller == "codex" else "[CC] ")
                         pieces.append(Piece(role, label + value))
                 elif tier == "scoped":
                     continue
@@ -3087,7 +3142,10 @@ def run(args, driver, quiet=False, rules=None):
         raise
     task_id = d.name
     start = time.monotonic()
-    tier = "none" if args.resume else args.context
+    # A reviewer must not inherit the caller's leanings; everyone else gets what the caller has.
+    # Codex callers keep "none": their transcript is found only inside a Codex thread.
+    default_tier = "none" if args.kind == "review" or args.caller != "claude" else "session"
+    tier = "none" if args.resume else (args.context or default_tier)
     meta = dict(fallback_from=getattr(args, "fallback_from", None),
                 fallback_reason=getattr(args, "fallback_reason", None), task_id=task_id,
                 attempt_id=secrets.token_hex(8), caller=args.caller, worker=args.to, model=args.model,
@@ -3146,11 +3204,13 @@ def run(args, driver, quiet=False, rules=None):
             driver.check_available()
             if driver.backend == "sdk":
                 args.sdk_python = driver.interpreter()
-            messages = []
+            messages, words = [], []
             if args.caller == "claude":
                 path = session_path(project, args.cc_session)
                 meta["cc_session"] = str(path) if path else None
-                messages, meta["cc_cost_before"] = load_session(path, tier != "none")
+                messages, meta["cc_cost_before"], words = load_session(path, tier != "none")
+                if args.resume or args.no_user_words:
+                    words = []
             elif tier != "none":
                 path = codex_session_path(args.codex_session)
                 meta["codex_session"] = str(path)
@@ -3159,7 +3219,7 @@ def run(args, driver, quiet=False, rules=None):
             meta.update(context_window=size, window_estimated=estimated)
             files = [project / Path(p).expanduser() for p in args.include]
             prompt, count = package(task, messages, files, tier, args.mode, size, args.caller,
-                                    getattr(args, "workspace", None), rules.items())
+                                    getattr(args, "workspace", None), rules.items(), words)
             meta.update(package_tokens_est=math.ceil(len(prompt)/3), redactions=count)
             save_text(d / "package.md", prompt)
             if rules:
@@ -3697,7 +3757,7 @@ def existing(args):
                 selector = args.cc_session or data.get("cc_session")
                 try:
                     path = session_path(Path(data["project_dir"]), selector)
-                    _, data["cc_cost_after"] = load_session(path, False)
+                    _, data["cc_cost_after"], _ = load_session(path, False)
                 except (OSError, Blocked):
                     data["cc_cost_after"] = None
             elif args.cc_session:
@@ -3933,7 +3993,10 @@ def main(argv=None):
     task.add_argument("--task-file")
     r.add_argument("--kind",
                    help="task type: code, review, research, other, or a custom rule filename without .md")
-    r.add_argument("--context", choices=("none", "scoped", "session", "full"), default="none")
+    r.add_argument("--context", choices=("none", "scoped", "session", "full"),
+                   help="conversation to hand over (default: session; none for reviews and Codex callers)")
+    r.add_argument("--no-user-words", action="store_true",
+                   help="do not attach the user's own recent messages to a none/scoped package")
     r.add_argument("--cc-session")
     r.add_argument("--codex-session", metavar="FILE",
                    help="Codex caller transcript for requested context (default: current CODEX_THREAD_ID)")
