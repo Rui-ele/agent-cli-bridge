@@ -161,7 +161,7 @@ python3 "$delegate" rollback TASK_ID
   - `~/.claude/delegate-log.jsonl`：记账；
   - Git 写入任务另有 `../.wt-delegate/` 下的克隆，以及主仓库里的 `delegate/<task_id>` 分支。
 
-  任务元数据和记账中的 `wait_s` 是等待名额的秒数，未排队时为 `0`。`duration_s` 是从发起到结束的总秒数，包含排队时间。
+  任务元数据和记账中的 `wait_s` 是等待名额的秒数，未排队时为 `0`。`duration_s` 是从发起到结束的总秒数，包含排队时间。`effort` 优先记录显式指定的 `--effort`，否则从模型名末尾的 `-low`、`-medium`、`-high` 或 `-xhigh` 提取档位，两者都没有时记为 `null`。
 
   用 `prune --dry-run` 查看可以清理的内容，确认后再去掉 `--dry-run`。默认只清结束超过 7 天的；有未提交改动、或有未合并提交的克隆和分支会保留。索引含 `assume-unchanged` 或 `skip-worktree` 条目时也会保留克隆，因为 Git 可能跳过这些文件的改动。宿主检查克隆和取回提交时，每条 Git 命令默认限时 60 秒，可用 `CC_DELEGATE_GIT_TIMEOUT` 设置正整数秒数。检查超时会保留克隆。有写入任务在跑时不要清理。
 

@@ -2860,7 +2860,7 @@ def land(repo, common, meta, reply, new):
     record_landing(common, meta["task_id"], f"refs/heads/{onto}", old, new)
 
 
-LOG_FIELDS = ("task_id", "caller", "worker", "model", "context", "package_tokens_est", "mode", "status",
+LOG_FIELDS = ("task_id", "caller", "worker", "model", "effort", "context", "package_tokens_est", "mode", "status",
               "duration_s", "wait_s", "worker_usage", "cc_cost_before", "cc_cost_after", "outcome", "note",
               "loop_warning", "fallback_from", "shadow")
 
@@ -3015,6 +3015,13 @@ def new_run_directory(worker):
             continue
 
 
+def effective_effort(args):
+    if args.effort:
+        return args.effort
+    suffix = re.search(r"-(low|medium|high|xhigh)$", args.model)
+    return suffix.group(1) if suffix else None
+
+
 def run(args, driver, quiet=False, rules=None):
     depth_exceeded = delegation_depth() >= int(os.getenv("CC_DELEGATE_MAX_DEPTH", "2"))
     files_mode = getattr(args, "workspace", None) == "files"
@@ -3042,7 +3049,8 @@ def run(args, driver, quiet=False, rules=None):
     meta = dict(fallback_from=getattr(args, "fallback_from", None),
                 fallback_reason=getattr(args, "fallback_reason", None), task_id=task_id,
                 attempt_id=secrets.token_hex(8), caller=args.caller, worker=args.to, model=args.model,
-                context=tier, effective_context=tier, mode=args.mode, dry_run=args.dry_run, shadow=args.shadow,
+                effort=effective_effort(args), context=tier, effective_context=tier, mode=args.mode,
+                dry_run=args.dry_run, shadow=args.shadow,
                 project_dir=str(project),
                 run_dir=str(d), worker_session_id=None, worker_usage=None, base_sha=None,
                 changed_files=[], diff_stat=[], worktree=None, verification=[], status="running",
@@ -3400,9 +3408,7 @@ def run_with_fallback(args, driver):
     if args.mode == "ro":
         retry.search = True
     # agy encodes effort in the model name; carry it over instead of dropping to Codex's default.
-    suffix = re.search(r"-(low|medium|high|xhigh)$", args.model)
-    if not args.effort and suffix:
-        retry.effort = suffix.group(1)
+    retry.effort = effective_effort(args)
     retry.fallback_from = first["task_id"]
     retry.fallback_reason = first.get("reason") or first["status"]
     return run(retry, redriver, rules=getattr(args, "rules", None))
