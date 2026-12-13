@@ -299,6 +299,17 @@ class AcpCase(unittest.TestCase):
         argv = self.codex_argv()
         self.assertEqual((meta["worker"], argv[0]), ("codex", "--search"))
         self.assertIn('model_reasoning_effort="high"', argv)
+        self.assertEqual(meta["effort"], "high")
+        rows = list(cc.records(cc.home() / "delegate-log.jsonl"))
+        self.assertEqual([(r["worker"], r["effort"]) for r in rows], [("agy", "high"), ("codex", "high")])
+
+    def test_redispatch_records_retry_model_effort(self):
+        self.codex_retry()
+        with patch.dict(os.environ, {"ACP_STOP": "max_tokens"}):
+            _, meta = self.run_task("--fallback-model", "retry-low", fallback=True)
+        self.assertEqual(meta["effort"], "low")
+        rows = list(cc.records(cc.home() / "delegate-log.jsonl"))
+        self.assertEqual([(r["model"], r["effort"]) for r in rows], [("synthetic", None), ("retry-low", "low")])
 
     def test_redispatch_of_onto_write_is_not_blocked(self):
         self.codex_retry()

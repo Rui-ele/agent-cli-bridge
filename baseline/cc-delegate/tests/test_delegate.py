@@ -256,11 +256,11 @@ class DelegateCase(unittest.TestCase):
         path.write_text(f"#!{sys.executable}\nimport json, os, sys, time\nfrom pathlib import Path\n" + code)
         path.chmod(0o700)
 
-    def run_task(self, *args, worker="codex", caller="claude", expected=0):
+    def run_task(self, *args, worker="codex", caller="claude", expected=0, model="synthetic"):
         buf = io.StringIO()
         session = ["--cc-session", str(self.session)] if caller == "claude" else []
         with contextlib.redirect_stdout(buf):
-            code = cc.main(["run", "--to", worker, "--model", "synthetic", "--caller", caller,
+            code = cc.main(["run", "--to", worker, "--model", model, "--caller", caller,
                             *session, "--project-dir", str(self.project), "--task", "验收", *args])
         self.assertEqual(expected, code, buf.getvalue())
         lines = buf.getvalue().splitlines()
@@ -1895,6 +1895,39 @@ print(json.dumps({"event":"result","result":{"structured_output":""" + repr(ANSW
         step = {"event": "step_update", "step_update": {"step_type": "tool", "state": "ERROR", "tool_name": "read_file",
                 "tool_info": {"parameters": {"Path": "/x"}, "error": {"message": "file does not exist"}}}}
         self.assertEqual([agy.observe(step) for _ in range(3)][-1]["type"], "loop_warning")
+
+    def test_effort_in_metadata_and_run_and_mark_log(self):
+        for model, flags, expected in (
+            ("synthetic-low", ["--effort", "max"], "max"),
+            ("synthetic-low", [], "low"),
+            ("synthetic-medium", [], "medium"),
+            ("synthetic-high", [], "high"),
+            ("synthetic-xhigh", [], "xhigh"),
+            ("synthetic", [], None),
+            ("synthetic-high-preview", [], None),
+            ("synthetic-max", [], None),
+        ):
+            with self.subTest(model=model, flags=flags):
+                d, result = self.run_task("--dry-run", *flags, model=model)
+                self.assertEqual(result["effort"], expected)
+                self.assertEqual(json.loads((d / "meta.json").read_text())["effort"], expected)
+                self.assertNotIn("effort=", self.receipt)
+                with contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(cc.main(["mark", d.name, "--outcome", "edited"]), 0)
+                rows = list(cc.records(cc.home() / "delegate-log.jsonl"))[-2:]
+                self.assertEqual([(r["event"], r["effort"]) for r in rows],
+                                 [("run", expected), ("mark", expected)])
+
+    def test_mark_without_recorded_effort(self):
+        d, legacy = self.run_task("--dry-run", model="synthetic-high")
+        legacy.pop("effort", None)
+        for name in ("meta.json", "result.json"):
+            cc.save_json(d / name, legacy)
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(cc.main(["mark", d.name, "--outcome", "edited"]), 0)
+        row = list(cc.records(cc.home() / "delegate-log.jsonl"))[-1]
+        self.assertEqual(row["event"], "mark")
+        self.assertIsNone(row["effort"])
 
     def test_effective_resume_context_in_run_and_mark_log(self):
         d, data = self.run_task("--context", "full", "--resume", "id", "--dry-run")
