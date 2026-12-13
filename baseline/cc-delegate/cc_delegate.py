@@ -818,14 +818,25 @@ USER_WORDS_SINCE = ("## 用户在你上次接单之后说的话（脚本自动�
                     "并在 summary 里写明你怎么调整的。和本任务无关的忽略即可。")
 
 
-def last_dispatch_time(worker_session):
-    """When the caller last handed work to this worker session, as a UTC datetime."""
+def utc_time(stamp):
+    moment = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+    return moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
+
+
+def last_dispatch_time(worker_session, cc_session):
+    """When this caller session last got a task through to this worker session.
+
+    A run that never delivered its package must not move the cut-off, or the correction
+    it carried is lost for good. Another caller session's run must not count either:
+    its user's words are not this user's instructions to this worker.
+    """
     for d in sorted((home() / "delegate-runs").glob("*/meta.json"), reverse=True):
         try:
             meta = json.loads(d.read_text(encoding="utf-8"))
-            if meta.get("worker_session_id") == worker_session:
-                return datetime.fromisoformat(meta["started_at"])
-        except (OSError, ValueError, KeyError, TypeError):
+            if (isinstance(meta, dict) and meta.get("worker_session_id") == worker_session
+                    and meta.get("status") in ("ok", "partial") and not meta.get("dry_run")):
+                return utc_time(meta["started_at"]) if meta.get("cc_session") == cc_session else None
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
             continue
     return None
 
@@ -834,7 +845,7 @@ def words_since(words, moment):
     kept = []
     for stamp, text in words:
         try:
-            if datetime.fromisoformat(stamp.replace("Z", "+00:00")) > moment:
+            if utc_time(stamp) > moment:
                 kept.append((stamp, text))
         except ValueError:
             continue
@@ -3137,7 +3148,7 @@ def run(args, driver, quiet=False, rules=None):
                 if args.no_user_words:
                     words = []
                 elif args.resume:
-                    moment = last_dispatch_time(args.resume)
+                    moment = last_dispatch_time(args.resume, meta["cc_session"])
                     words = words_since(words, moment) if moment else []
             elif tier != "none":
                 path = codex_session_path(args.codex_session)

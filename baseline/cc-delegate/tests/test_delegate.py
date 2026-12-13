@@ -1807,6 +1807,23 @@ Path(sys.argv[sys.argv.index("-o")+1]).write_text(json.dumps(""" + repr(ANSWER) 
         self.assertIn("## 用户在你上次接单之后说的话", text)
         self.assertIn("> 改成列全所有选项", text)
         self.assertNotIn("第一次的要求", text)
+        # A resume that never reached the worker must not move the cut-off.
+        failed = cc.home() / "delegate-runs" / "99991231-000000-codex-fail"
+        failed.mkdir()
+        (failed / "meta.json").write_text(cc.dumps(dict(worker_session_id="t1", status="failed",
+                                                        started_at="2999-06-01T00:00:00+00:00",
+                                                        cc_session=str(self.session))))
+        junk = cc.home() / "delegate-runs" / "99991231-000001-codex-junk"
+        junk.mkdir()
+        (junk / "meta.json").write_text("[]")
+        d, _ = self.run_task("--resume", "t1")
+        self.assertIn("> 改成列全所有选项", (d / "package.md").read_text())
+        # Words from a different caller session are not this worker's instructions.
+        other = self.root / "other.jsonl"
+        other.write_text(cc.dumps(self.human("另一个会话的话", timestamp="2999-01-01T00:00:00")) + "\n")
+        self.session = other
+        d, _ = self.run_task("--resume", "t1")
+        self.assertNotIn("另一个会话的话", (d / "package.md").read_text())
         # A session this bridge never dispatched to has no known cut-off, so nothing is guessed.
         d, _ = self.run_task("--resume", "unknown")
         self.assertNotIn("用户", (d / "package.md").read_text().split("## 当前任务")[0].split("\n", 3)[-1])

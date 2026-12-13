@@ -106,7 +106,11 @@ def source_state(project, sensitive):
         directory = os.fstat(root)
         entries = {key: (st.st_dev, st.st_ino, st.st_mode, st.st_size, st.st_mtime_ns)
                    for key, st in files.items()}
-        return (directory.st_dev, directory.st_ino), directories, entries
+        # A worker with host access can also chmod or swap a directory without touching a file.
+        def mark(info):
+            return info.st_dev, info.st_ino, info.st_mode
+        folders = {key: mark(os.stat(key, dir_fd=root, follow_symlinks=False)) for key in directories}
+        return mark(directory), folders, entries
 
 
 def _identity(info):
