@@ -1095,14 +1095,13 @@ class DaemonTurn:
 
     async def run(self, args, prompt):
         writing = args.mode == "write"
-        params = dict(cwd=args.cwd, model=args.model, approvalPolicy="never",
-                      sandbox="workspace-write" if writing else "read-only")
-        sandbox = {"type": "workspaceWrite" if writing else "readOnly", "networkAccess": False}
-        if writing:
-            sandbox.update(writableRoots=args.writable, excludeSlashTmp=True, excludeTmpdirEnvVar=True)
-            if args.tmpdir:
-                params["config"] = {"shell_environment_policy.set.TMPDIR": args.tmpdir}
-        start = dict(input=[{"type": "text", "text": prompt, "text_elements": []}], sandboxPolicy=sandbox)
+        # Codex gets the same access as the CC that dispatched it (user decision): its OS
+        # sandbox made GUI and GPU tools such as Blender crash at startup.
+        params = dict(cwd=args.cwd, model=args.model, approvalPolicy="never", sandbox=CODEX_SANDBOX)
+        if writing and args.tmpdir:
+            params["config"] = {"shell_environment_policy.set.TMPDIR": args.tmpdir}
+        start = dict(input=[{"type": "text", "text": prompt, "text_elements": []}],
+                     sandboxPolicy={"type": "dangerFullAccess"})
         if args.effort:
             start["effort"] = args.effort
         if args.schema:
@@ -1584,18 +1583,13 @@ class CodexExec(CodexDriver):
         cmd = ["codex"]
         if args.search:
             cmd.append("--search")
-        sandbox = "read-only" if args.mode == "ro" else "workspace-write"
-        cmd += ["exec", "-s", sandbox, "-C", str(cwd)]
+        cmd += ["exec", "-s", CODEX_SANDBOX, "-C", str(cwd)]
         if args.resume:
-            cmd += ["resume", "-c", f'sandbox_mode="{sandbox}"']
+            cmd += ["resume", "-c", f'sandbox_mode="{CODEX_SANDBOX}"']
         cmd += ["-m", args.model, "--skip-git-repo-check", "--json", "--output-schema", schema,
                 "-o", str(run_dir / "last.txt"),
-                # Never let the user's approval policy (or an auto-approving reviewer) lift the sandbox.
+                # Unattended run: nobody is there to answer an approval prompt.
                 "-c", 'approval_policy="never"']
-        if args.mode == "write":
-            cmd += ["-c", "sandbox_workspace_write.writable_roots=" + json.dumps([str(w) for w in writable]),
-                    "-c", "sandbox_workspace_write.exclude_slash_tmp=true",
-                    "-c", "sandbox_workspace_write.exclude_tmpdir_env_var=true"]
         if args.effort:
             cmd += ["-c", f'model_reasoning_effort="{args.effort}"']
         if args.resume:
@@ -3386,8 +3380,11 @@ def run(args, driver, quiet=False, rules=None):
     return exit_status(meta["status"])
 
 
-# Codex lists max and ultra (ultra also delegates to sub-agents); other workers reject what they lack.
-EFFORTS = ("low", "medium", "high", "xhigh", "max", "ultra")
+# Codex runs with the same access as CC; see CodexDaemonWorker.run for why.
+CODEX_SANDBOX = "danger-full-access"
+# Codex lists max and ultra (ultra also delegates to sub-agents) and, from CLI 0.177, persistent;
+# other workers reject what they lack.
+EFFORTS = ("low", "medium", "high", "xhigh", "max", "ultra", "persistent")
 
 
 def resolve_backend(to, mode, explicit, caller="claude"):

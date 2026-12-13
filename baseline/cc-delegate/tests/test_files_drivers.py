@@ -46,9 +46,7 @@ class FileWorkspaceDrivers(unittest.TestCase):
                 cwd_flag = "-C" if backend == "exec" else "--cwd"
                 self.assertEqual(Path(cmd[cmd.index(cwd_flag) + 1]), d / "work")
                 if backend == "exec":
-                    self.assertIn("sandbox_workspace_write.writable_roots=" + json.dumps([str(d / "scratch")]), cmd)
-                    self.assertIn("sandbox_workspace_write.exclude_slash_tmp=true", cmd)
-                    self.assertIn("sandbox_workspace_write.exclude_tmpdir_env_var=true", cmd)
+                    self.assertEqual(cmd[cmd.index("-s") + 1], "danger-full-access")
                 else:
                     self.assertEqual([cmd[i + 1] for i, v in enumerate(cmd) if v == "--writable"],
                                      [str(d / "scratch")])

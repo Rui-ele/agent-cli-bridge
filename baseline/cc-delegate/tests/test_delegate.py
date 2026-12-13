@@ -415,10 +415,10 @@ class DelegateCase(unittest.TestCase):
                                                     reasoning_output_tokens=1, total_tokens=25))
         self.assertFalse(server.calls["initialize"]["capabilities"]["experimentalApi"])
         self.assertEqual(server.calls["thread/start"], dict(cwd=str(self.project), model="synthetic",
-                         approvalPolicy="never", sandbox="read-only", ephemeral=False))
+                         approvalPolicy="never", sandbox="danger-full-access", ephemeral=False))
         self.assertEqual(server.calls["thread/name/set"], dict(threadId="t1", name=d.name))
         turn = server.calls["turn/start"]
-        self.assertEqual(turn["sandboxPolicy"], dict(type="readOnly", networkAccess=False))
+        self.assertEqual(turn["sandboxPolicy"], dict(type="dangerFullAccess"))
         self.assertEqual((turn["outputSchema"], turn["effort"]), (cc.SCHEMA, "high"))
         self.assertEqual(turn["input"], [{"type": "text", "text": (d / "package.md").read_text(), "text_elements": []}])
         events = list(cc.records(d / "events.jsonl"))
@@ -435,10 +435,8 @@ class DelegateCase(unittest.TestCase):
         checkout = Path(data["worktree"])
         gitdir, scratch = (str(checkout.parent / (prefix + d.name)) for prefix in (".git-", ".tmp-"))
         self.assertEqual(server.calls["thread/resume"], dict(threadId="t1", model="synthetic", cwd=str(checkout),
-                         approvalPolicy="never", sandbox="workspace-write", config={"shell_environment_policy.set.TMPDIR": scratch}))
-        self.assertEqual(server.calls["turn/start"]["sandboxPolicy"], dict(type="workspaceWrite",
-                         writableRoots=[gitdir, scratch], networkAccess=False, excludeSlashTmp=True,
-                         excludeTmpdirEnvVar=True))
+                         approvalPolicy="never", sandbox="danger-full-access", config={"shell_environment_policy.set.TMPDIR": scratch}))
+        self.assertEqual(server.calls["turn/start"]["sandboxPolicy"], dict(type="dangerFullAccess"))
         self.assertEqual((data["backend"], data["status"]), ("daemon", "ok"))
 
     def test_daemon_fallback(self):
@@ -932,7 +930,7 @@ Path(sys.argv[sys.argv.index("-o")+1]).write_text(json.dumps(""" + repr(ANSWER) 
             if worker == "codex":
                 self.assertLess(cmd.index("--search"), cmd.index("exec"))
                 self.assertLess(cmd.index("-s"), cmd.index("resume"))
-                self.assertEqual(cmd[cmd.index("resume")+1:][:2], ["-c", 'sandbox_mode="read-only"'])
+                self.assertEqual(cmd[cmd.index("resume")+1:][:2], ["-c", 'sandbox_mode="danger-full-access"'])
                 self.assertEqual(cmd[-2:], ["id", "-"])
             else:
                 self.assertIn("--conversation", cmd)
@@ -1502,7 +1500,7 @@ if os.environ.get("ESCAPE"):
         d, data = self.run_task("--mode", "write")
         cmd = (d / "command.txt").read_text()
         self.assertIn("approval_policy=\"never\"", cmd)
-        self.assertIn("writable_roots", cmd)
+        self.assertIn("-s danger-full-access", cmd)
         self.assertEqual(cc.git(self.project, "rev-parse", "main").strip(), main_head)
         self.assertNotIn("isolation_breach", data)
         branch = cc.git(self.project, "rev-parse", "delegate/" + d.name).strip()
@@ -1531,7 +1529,7 @@ Path(sys.argv[sys.argv.index("-o")+1]).write_text(json.dumps(""" + repr(ANSWER) 
             self.assertEqual((Path(data["worktree"]) / "a").read_text(), "before\nx\nx\n")
             cmd = (d / "command.txt").read_text()
             self.assertIn("resume", cmd)
-            self.assertIn('sandbox_mode="workspace-write"', cmd)
+            self.assertIn('sandbox_mode="danger-full-access"', cmd)
         d, data = self.run_task("--mode", "write", "--base", "no-such-ref", expected=1)
         self.assertEqual((data["status"], data["reason"]), ("blocked", "unknown_base_ref"))
 
