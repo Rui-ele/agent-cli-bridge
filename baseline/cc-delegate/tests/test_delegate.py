@@ -682,7 +682,7 @@ Path(sys.argv[sys.argv.index("-o")+1]).write_text(json.dumps(""" + repr(ANSWER) 
         self.write_rows(rows)
         with self.session.open("ab") as f:
             f.write(b'{"type":')
-        messages, cost = cc.load_session(self.session, True)
+        messages, cost, _ = cc.load_session(self.session, True)
         self.assertEqual(cost["cost"], 4)
         self.assertEqual(len([1 for r, _ in messages if r == "assistant"]), 6)
         include = self.project / "excerpt"
@@ -1746,9 +1746,67 @@ Path(sys.argv[sys.argv.index("-o")+1]).write_text(json.dumps(""" + repr(ANSWER) 
     def test_default_context_and_agy_print_alias(self):
         self.write_rows([{"type": "user", "message": {"content": "private fixture conversation"}}])
         d, meta = self.run_task("--backend", "print", "--dry-run", worker="agy")
-        self.assertEqual(meta["context"], "none")
-        self.assertNotIn("private fixture conversation", (d / "package.md").read_text())
+        self.assertEqual(meta["context"], "session")
+        self.assertIn("[用户] private fixture conversation", (d / "package.md").read_text())
         self.assertIn("--print-timeout", (d / "command.txt").read_text())
+        # A reviewer starts without the caller's conversation, and a Codex caller has no transcript here.
+        for flags, caller in ((("--kind", "review"), "claude"), ((), "codex")):
+            d, meta = self.run_task("--dry-run", *flags, caller=caller)
+            self.assertEqual(meta["context"], "none")
+            self.assertNotIn("[用户]", (d / "package.md").read_text())
+
+    def human(self, text, **extra):
+        return {"type": "user", "origin": {"kind": "human"}, "message": {"content": text}, **extra}
+
+    def test_user_words_reach_a_worker_that_gets_no_conversation(self):
+        self.write_rows([
+            self.human("业内都用什么工具"),
+            {"type": "assistant", "message": {"id": "a", "content": [{"type": "text", "text": "CC 的转述"}]}},
+            {"type": "user", "origin": {"kind": "task-notification"}, "message": {"content": "<task-notification>done"}},
+            {"type": "user", "turnOrigin": "host_synthetic", "message": {"content": "peer session text"}},
+            {"type": "user", "isCompactSummary": True, "message": {"content": "summary of earlier turns"}},
+            {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t", "content": "out"}]}},
+            self.human("<system-reminder>hidden</system-reminder>不要只查两家"),
+        ])
+        d, _ = self.run_task("--dry-run", "--context", "none")
+        text = (d / "package.md").read_text()
+        words = text[text.index("## 用户原话"):text.index("## 当前任务")]
+        self.assertLess(words.index("> 业内都用什么工具"), words.index("> 不要只查两家"))
+        for absent in ("CC 的转述", "task-notification", "peer session", "summary of earlier", "hidden", "out"):
+            self.assertNotIn(absent, words)
+        d, _ = self.run_task("--dry-run", "--context", "none", "--no-user-words")
+        self.assertNotIn("## 用户原话", (d / "package.md").read_text())
+        # The session tier already shows the user's turns, labelled apart from harness rows.
+        d, _ = self.run_task("--dry-run")
+        text = (d / "package.md").read_text()
+        self.assertNotIn("## 用户原话", text)
+        self.assertIn("[用户] 不要只查两家", text)
+        self.assertIn("[此前对话的摘要] summary of earlier turns", text)
+        # Turns before the compaction are no longer in the caller's own context.
+        self.assertNotIn("[用户] 业内都用什么工具", text)
+        self.assertNotIn("[用户] peer session text", text)
+
+    def test_user_words_keep_the_newest_within_budget(self):
+        old, new = "旧" * 6000, "新" * 6000
+        self.write_rows([self.human(old), self.human(new)])
+        d, _ = self.run_task("--dry-run", "--context", "none")
+        text = (d / "package.md").read_text()
+        self.assertIn(new, text)
+        self.assertNotIn("旧", text)
+        self.write_rows([self.human("长" * 9000)])
+        d, _ = self.run_task("--dry-run", "--context", "none")
+        self.assertIn("长" * cc.USER_WORDS_CHARS + "…（截断 1000 字符）", (d / "package.md").read_text())
+
+    def test_own_session_is_preferred_over_the_newest_transcript(self):
+        folder = cc.home() / "projects" / cc.claude_project_name(self.project)
+        folder.mkdir(parents=True)
+        (folder / "mine.jsonl").write_text(cc.dumps(self.human("我的原话")) + "\n")
+        (folder / "other.jsonl").write_text(cc.dumps(self.human("别的会话")) + "\n")
+        os.utime(folder / "mine.jsonl", (1, 1))
+        with patch.dict(os.environ, CLAUDE_CODE_SESSION_ID="mine"):
+            self.assertEqual(cc.session_path(self.project, None).name, "mine.jsonl")
+        with patch.dict(os.environ, CLAUDE_CODE_SESSION_ID="gone"):
+            self.assertEqual(cc.session_path(self.project, None).name, "other.jsonl")
 
     def test_fallback_environment_and_default_receipt(self):
         self.worker("agy", "sys.stdin.read(); sys.exit(3)")
