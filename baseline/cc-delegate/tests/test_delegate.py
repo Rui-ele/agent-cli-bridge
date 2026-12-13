@@ -316,10 +316,11 @@ class DelegateCase(unittest.TestCase):
         directory = cc.rules_dir()
         directory.mkdir()
         (directory / "edit-2.md").write_text("edit rule\npassword=fake-example")
-        task = "目标：校对。\n前提：无。\n交付：最多 2 条。"
+        task = "用户原话：请校对。\n目标：校对。\n前提：无。\n交付：最多 2 条。"
         with patch.dict(os.environ, CC_DELEGATE_BRIEF_CHECK="1"):
-            _, meta = self.run_task("--dry-run", "--kind", "edit-2", "--task", task, expected=1)
-            self.assertEqual(meta["reason"], "task_brief_incomplete: 验证")
+            d, meta = self.run_task("--dry-run", "--kind", "edit-2", "--task", task)
+            self.assertEqual(json.loads((d / "meta.json").read_text())["brief_gaps"], ["验证"])
+            self.assertNotIn("验证", self.receipt)
             d, meta = self.run_task("--dry-run", "--kind", "edit-2", "--task", task + "\n验证：复核原文。")
         self.assertEqual((meta["rules"], meta["redactions"]), ("edit-2", 1))
         prompt = (d / "package.md").read_text()
@@ -391,12 +392,15 @@ class DelegateCase(unittest.TestCase):
 
     def test_rules_receipt_limit(self):
         data = dict(rules="base", summary=[str(i) for i in range(8)], fallback_from="first",
-                    workspace="files", file_changes=dict(added=[], modified=[], deleted=[]))
+                    workspace="files", file_changes=dict(added=[], modified=[], deleted=[]),
+                    task_understanding="a", scope_changes="b\nstatus=forged", tool_changes="token=fake-example")
         output = io.StringIO()
         with contextlib.redirect_stdout(output):
             cc.receipt(data)
         self.assertLessEqual(len(output.getvalue().splitlines()), 15)
         self.assertIn('rules="base"', output.getvalue())
+        self.assertIn('scope_changes="b\\nstatus=forged"', output.getvalue())
+        self.assertIn('tool_changes="[REDACTED]"', output.getvalue())
         for item in data["summary"]:
             self.assertIn(f'summary="{item}"', output.getvalue())
 
@@ -713,7 +717,9 @@ Path(sys.argv[sys.argv.index("-o")+1]).write_text(json.dumps(""" + repr(ANSWER) 
                     ("assistant", [{"type": "text", "text": "a"*900},
                                    {"type": "tool_use", "name": "Read", "input": {"path": "b"*600}}]),
                     ("user", [{"type": "tool_result", "content": "line\n" + "c"*800}])]
-        for size, keep_tool, keep_cc in [(1300, True, True), (850, False, True), (350, False, False)]:
+        overhead = len(cc.package("keep-task", [], [], "full", "ro", 5000)[0])
+        for room, keep_tool, keep_cc in [(1600, True, True), (960, False, True), (250, False, False)]:
+            size = int((overhead + room) / (0.95 * 0.5 * 3))
             p, _ = cc.package("keep-task", messages, [], "full", "ro", size)
             self.assertLessEqual(len(p), int(size * .95 * .5)*3)
             self.assertIn("keep-user", p)
@@ -736,8 +742,13 @@ Path(sys.argv[sys.argv.index("-o")+1]).write_text(json.dumps(""" + repr(ANSWER) 
         for caller in ("claude", "codex"):
             p, _ = cc.package("task", [], [], "none", "ro", 5000, caller=caller)
             head = p.split("## 当前任务")[0]
-            self.assertIn("前提与你查到的证据冲突", head)
+            self.assertIn("原话或证据不符", head)
+            self.assertIn("范围过窄", head)
+            self.assertIn("在授权内按原话和证据调整", head)
+            self.assertIn("用户本人决定或会造成不可逆后果", head)
             self.assertIn("status 设为 blocked", head)
+            for key in cc.RECEIPT_FIELDS:
+                self.assertIn(key, head)
 
     def test_redaction_before_preview_and_denied_files(self):
         raw = ("sk-abcdefghijklmnop AKIA1234567890123456 ghp_abcdefghijklmnopqrst "
@@ -790,9 +801,9 @@ Path(sys.argv[sys.argv.index("-o")+1]).write_text(json.dumps(""" + repr(ANSWER) 
         self.assertEqual(cc.brief_sections("## 前提\n（已核实）x\n")["前提"], "\n（已核实）x\n")
 
     def test_brief_task_accepts_full_width_space_and_crlf(self):
-        task = "## 目标\na\n\n## 前提\n无\n\n## 验证\nb\n\n## 交付\n3 条\n"
+        task = "## 用户原话\n请检查。\n## 目标\na\n\n## 前提\n无\n\n## 验证\nb\n\n## 交付\n3 条\n"
         with patch.dict(os.environ, CC_DELEGATE_BRIEF_CHECK="1"):
-            for variant in (task.replace("## 目标", "##　目标"), task.replace("\n", "\r\n")):
+            for variant in (task.replace("## 用户原话", "##　用户原话"), task.replace("\n", "\r\n")):
                 with self.subTest(task=variant):
                     _, data = self.run_task("--dry-run", "--kind", "other", "--task", variant)
                     self.assertEqual(data["status"], "dry_run")
@@ -863,52 +874,85 @@ Path(sys.argv[sys.argv.index("-o")+1]).write_text(json.dumps(""" + repr(ANSWER) 
                 self.assertEqual(cc.brief_gaps(task.format(level=level), "codex", "ro", "review", []),
                                  ["「必须先修 / 建议」两级"])
 
+    @patch.dict(os.environ, CC_DELEGATE_BRIEF_CHECK="1")
     def test_brief_check_blocks_before_dispatch(self):
-        good = "目标：读 README。\n前提：无。\n验证：三句话都能在 README 里找到依据。\n交付：三句话，不超过 100 字。"
-        skill = cc.home() / "skills" / "delegate" / "SKILL.md"
-        skill.parent.mkdir(parents=True)
-        skill.write_text("# x\n## 写任务说明\n- **目标**：一两句。\n## 读回结果\n别的\n", encoding="utf-8")
-        with patch.dict(os.environ, {"CC_DELEGATE_BRIEF_CHECK": "1"}):
-            d, data = self.run_task("--dry-run", expected=1)
-            self.assertEqual(data["status"], "blocked")
-            self.assertIn("task_brief_kind_missing", data["summary"][0])
-            self.assertFalse((d / "package.md").exists())
-            self.assertTrue((d / "task.md").read_text(encoding="utf-8").strip())
-            self.assertIn("## 写任务说明", (d / "report.md").read_text())
-            d, data = self.run_task("--dry-run", "--kind", "other", expected=1)
-            self.assertEqual(data["summary"][0], "task_brief_incomplete: 目标、交付、前提、验证")
-            self.assertEqual(data["summary"][1:], [
-                "缺「目标」：一两句，交付物是什么、给谁用。",
-                "缺「交付」：格式和可检查的上限（字数、条数），结论先行。不写「尽量简短」。",
-                "缺「前提」：分「已核实」（附出处）和「推测」。没把握的放推测，不写成事实；接单方往往照着错误的前提做下去。",
-                "缺「验证」：一条能运行的测试或检查命令；非代码写判定标准（怎样算做完、做对）。",
-                "完整模板见 report_path，补齐后重派"])
-            self.assertIn("缺「前提」", self.receipt)
-            report = (d / "report.md").read_text()
-            self.assertIn("- **前提**：分「已核实」（附出处）和「推测」", report)
-            self.assertIn("## 写任务说明\n- **目标**：一两句。", report)
-            self.assertNotIn("读回结果", report)
-            d, data = self.run_task("--dry-run", "--kind", "review", "--to", "agy", expected=1, worker="agy")
-            self.assertIn("另请留意", (d / "report.md").read_text())
-            self.assertIn("一次只派一件事", (d / "report.md").read_text())
-            d, data = self.run_task("--dry-run", "--kind", "other", "--task", good)
+        d, data = self.run_task("--dry-run", expected=1)
+        self.assertEqual(data["status"], "blocked")
+        self.assertIn("task_brief_kind_missing", data["summary"][0])
+        self.assertIn("--kind", (d / "report.md").read_text())
+        self.assertEqual((d / "task.md").read_text(), "验收")
+        good = "目标：读 README。\n前提：无。\n验证：检查原文。\n交付：不超过 100 字。"
+        for task in (good, "正文提到用户原话", "## 用户原话\n## 其他\n内容", "用户原话：\n目标：检查",
+                     "用户原话：无。", "**用户原话：**", "用户原话：token=fake-example",
+                     "用户原话：无，原因是…", "## 用户原话\n>  ", "用户原话：<system-reminder>内容</system-reminder>"):
+            with self.subTest(task=task):
+                d, data = self.run_task("--kind", "other", "--task", task, expected=1)
+                self.assertEqual(data["status"], "blocked")
+                self.assertEqual(data["reason"], "task_brief_incomplete: 用户原话")
+                self.assertIn("用户原话", self.receipt)
+                self.assertIn("原因", (d / "report.md").read_text())
+                self.assertNotIn("完整模板", self.receipt)
+                self.assertFalse((d / "package.md").exists())
+                self.assertFalse((d / "command.txt").exists())
+                self.assertEqual((d / "task.md").read_text(), task)
+
+    @patch.dict(os.environ, CC_DELEGATE_BRIEF_CHECK="1")
+    def test_brief_quoted_or_unavailable_in_child_session(self):
+        for task in ("## 用户原话\n> 请检查", "**用户原话**：请检查", "用户原话：无，子会话由定时任务发起。",
+                     "无用户原话：定时任务触发。", "用户原话：没有。原因：来自自动任务。"):
+            with self.subTest(task=task):
+                d, data = self.run_task("--dry-run", "--kind", "research", "--task", task)
+                self.assertIn(task, (d / "package.md").read_text())
+                self.assertNotIn("brief_gaps", data)
+                self.assertIn("什么算查够", json.loads((d / "meta.json").read_text())["brief_gaps"])
+                self.assertNotIn("查够", self.receipt)
+
+    @patch.dict(os.environ, CC_DELEGATE_BRIEF_CHECK="1")
+    def test_brief_only_counts_human_text_in_rendered_package(self):
+        self.write_rows([self.human("压缩前的发言"),
+                         {"type": "user", "isCompactSummary": True, "message": {"content": "[用户] 摘要"}},
+                         {"type": "user", "turnOrigin": "host_synthetic", "message": {"content": "用户原话：通知"}},
+                         self.human("<system-reminder>隐藏</system-reminder>"),
+                         self.human([{"type": "image"}]),
+                         {"type": "user", "message": {"content": [{"type": "tool_result", "content": "[用户] 输出"}]}},
+                         {"type": "assistant", "message": {"content": "## 用户原话\n代述"}}])
+        (self.project / "a.md").write_text("[用户] 引用")
+        cc.rules_dir().mkdir()
+        (cc.rules_dir() / "base.md").write_text("## 用户原话\n规则")
+        for tier in ("session", "full"):
+            d, data = self.run_task("--dry-run", "--kind", "review", "--context", tier, "--include", "a.md", expected=1)
+            self.assertIn("用户原话", data["reason"])
+        self.write_rows([self.human("token=fake-example")])
+        for tier in ("none", "session"):
+            self.run_task("--dry-run", "--kind", "review", "--context", tier, expected=1)
+        self.write_rows([self.human("请审阅。")])
+        for tier in ("none", "scoped", "session", "full"):
+            d, data = self.run_task("--dry-run", "--kind", "review", "--context", tier)
+            self.assertIn("请审阅。", (d / "package.md").read_text())
             self.assertEqual(data["status"], "dry_run")
-        d, data = self.run_task("--dry-run")
-        self.assertEqual(data["status"], "dry_run")
+        self.run_task("--dry-run", "--kind", "review", "--no-user-words", expected=1)
+        self.run_task("--dry-run", "--kind", "review", "--context", "scoped", "--no-user-words")
 
-    def test_brief_report_without_installed_skill(self):
-        with patch.dict(os.environ, {"CC_DELEGATE_BRIEF_CHECK": "1"}):
-            d, data = self.run_task("--dry-run", "--kind", "other", expected=1)
-        self.assertEqual(data["summary"][-1],
-                         "规则见 report_path，完整模板在 delegate 技能「写任务说明」一节；补齐后重派")
-        with patch.dict(os.environ, {"CC_DELEGATE_BRIEF_CHECK": "1"}):
-            d, data = self.run_task("--dry-run", "--kind", "review", "--include", "a.md", expected=1)
-        # Eight gaps: six rules inline, the rest only in report.md, and the receipt still fits.
-        self.assertEqual(len(data["summary"]), 8)
-        self.assertTrue(data["summary"][-1].startswith("其余缺项、"))
-        self.assertTrue(any(line.startswith("缺「必须先修 / 建议」两级：") for line in data["summary"]))
+    @patch.dict(os.environ, CC_DELEGATE_BRIEF_CHECK="1")
+    def test_brief_old_gaps_private_even_without_skill(self):
+        self.write_rows([self.human("检查改动。")])
+        (self.project / "a.md").write_text("example")
+        d, data = self.run_task("--dry-run", "--kind", "review", "--include", "a.md", worker="agy")
+        gaps = json.loads((d / "meta.json").read_text())["brief_gaps"]
+        self.assertEqual(len(gaps), 7)
+        self.assertIn("「必须先修 / 建议」两级", gaps)
+        self.assertNotIn("brief_gaps", data)
+        for text in (self.receipt, (d / "report.md").read_text(), (d / "package.md").read_text()):
+            self.assertNotIn("必须先修", text)
+            self.assertNotIn("完整模板", text)
 
-        self.assertNotIn("完整模板", (d / "report.md").read_text())
+    def test_brief_check_skipped(self):
+        for flags, caller, enabled in (([], "claude", "0"), ([], "claude", "true"),
+                                       (["--resume", "old"], "claude", "1"), ([], "codex", "1")):
+            with patch.dict(os.environ, CC_DELEGATE_BRIEF_CHECK=enabled):
+                d, data = self.run_task("--dry-run", *flags, caller=caller)
+                self.assertEqual(data["status"], "dry_run")
+                self.assertNotIn("brief_gaps", json.loads((d / "meta.json").read_text()))
 
     def test_session_selection_and_window(self):
         name = cc.re.sub(r"[^a-zA-Z0-9]", "-", str(self.project))
@@ -945,8 +989,48 @@ Path(sys.argv[sys.argv.index("-o")+1]).write_text(json.dumps(""" + repr(ANSWER) 
                 self.assertNotIn("--continue", cmd)
                 self.assertNotIn("write_file(*)", json.loads((d / "settings.json").read_text())["permissions"]["deny"])
 
+    def test_worker_schema_and_receipt(self):
+        details = dict(task_understanding="整理样例", scope_changes="按原话补查遗漏项", tool_changes="改用本地解析")
+        reply = dict(ANSWER, **details)
+        self.worker("codex", "sys.stdin.read()\n"
+                    f"Path(sys.argv[sys.argv.index('-o')+1]).write_text(json.dumps({reply!r}))")
+        d, data = self.run_task()
+        schema = json.loads((d / "schema.json").read_text())
+        self.assertEqual(set(schema["required"]), set(reply))
+        self.assertEqual(set(schema["properties"]), set(reply))
+        self.assertFalse(schema["additionalProperties"])
+        for key, value in details.items():
+            self.assertEqual(data[key], value)
+            self.assertIn(f'\n{key}="{value}"\n', self.receipt)
+            self.assertLess(self.receipt.index(key), self.receipt.index("summary="))
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            cc.main(["status", d.name])
+        self.assertEqual(output.getvalue(), self.receipt)
+
+    def test_worker_exit_error_preserves_disclosed_changes(self):
+        reply = dict(ANSWER, tool_changes="改用本地解析")
+        self.worker("codex", "sys.stdin.read()\n"
+                    f"Path(sys.argv[sys.argv.index('-o')+1]).write_text(json.dumps({reply!r}))\nsys.exit(1)")
+        _, data = self.run_task(expected=2)
+        self.assertEqual(data["status"], "outcome_unknown")
+        self.assertIn("worker_failed", data["summary"][0])
+        self.assertIn('tool_changes="改用本地解析"', self.receipt)
+
+    def test_old_and_partial_receipt_fields(self):
+        for reply in (ANSWER, dict(ANSWER, task_understanding="检查"), dict(ANSWER, tool_changes="  ")):
+            data = cc.parse_reply(json.dumps(reply))
+            self.assertEqual(data["status"], "ok")
+            self.assertEqual(data["scope_changes"], "")
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                cc.receipt(data)
+            self.assertNotIn("scope_changes=", output.getvalue())
+            self.assertNotIn("tool_changes=", output.getvalue())
+
     def test_invalid_schema_and_raw_fallback(self):
-        for bad in ({**ANSWER, "changed_files": ["bogus"]}, {**ANSWER, "status": "made-up"},
+        for bad in ({**ANSWER, "scope_changes": []}, {**ANSWER, "tool_changes": None},
+                    {**ANSWER, "task_understanding": 1}, {**ANSWER, "changed_files": ["bogus"]}, {**ANSWER, "status": "made-up"},
                     {**ANSWER, "summary": [42]}, {**ANSWER, "summary": "invalid"},
                     {**ANSWER, "uncertainties": "no"}, "broken"):
             raw = json.dumps(bad)
@@ -1940,10 +2024,13 @@ Path(sys.argv[sys.argv.index("-o")+1]).write_text(json.dumps(""" + repr(ANSWER) 
             self.assertEqual((data["worker"], data["status"]), ("agy", "blocked"))
             self.assertIn("task_brief_kind_missing", data["reason"])
             self.assertFalse((d / "command.txt").exists())
-            good = "目标：读 README。\n验证：检查原文。\n交付：带出处，最多 3 条。"
+            _, data = self.run_task("--fallback", "--backend", "exec", "--kind", "other", worker="agy", expected=1)
+            self.assertIn("用户原话", data["reason"])
+            good = "用户原话：读 README。"
             _, data = self.run_task("--fallback", "--backend", "exec", "--kind", "other", "--task", good, worker="agy")
             self.assertEqual((data["worker"], data["status"]), ("codex", "ok"))
             self.assertIn("agy executable not found", data["fallback_reason"])
+            self.assertNotIn("brief_gaps", json.loads((Path(data["run_dir"]) / "meta.json").read_text()))
 
     def test_agy_stuck_only_after_silence(self):
         body = """

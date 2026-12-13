@@ -92,10 +92,12 @@ class PremiseFalseBlockTests(unittest.TestCase):
                          ["「已核实」附出处"])
         self.assertEqual(examples, {"「已核实」附出处": "已核实（我有把握）：价格没错。"})
 
-    def test_receipt_quotes_the_offending_line(self):
-        error = cc.BriefIncomplete("task_brief_incomplete", "detail", ["前提分「已核实」和「推测」"],
-                                   {"前提分「已核实」和「推测」": "没标签的一条"})
-        self.assertIn("出问题的一行：「没标签的一条」", error.lines[0])
+    def test_gap_does_not_require_a_premise_rewrite(self):
+        task = self.BASE + "没标签的一条"
+        self.assertIn(PREMISE_LABEL_GAP, self.gaps("没标签的一条"))
+        prompt, _ = cc.package(task, [], [], "none", "ro", 5000, words=[("", "请检查")], require_user_words=True)
+        self.assertIn(task, prompt)
+        self.assertNotIn("出问题的一行", prompt)
 
 
 class AuditFalseBlockTests(unittest.TestCase):

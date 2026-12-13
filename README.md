@@ -62,11 +62,19 @@ cp ~/.claude/tools/cc-delegate/skill/SKILL.md ~/.claude/skills/delegate/SKILL.md
 ```sh
 python3 ~/.claude/tools/cc-delegate/cc_delegate.py run \
   --to codex --model gpt-6.3-astra \
-  --mode ro --project-dir . \
-  --task '读 README，用三句话说明这个项目是做什么的。'
+  --kind other --mode ro --project-dir . \
+  --task '用户原话：读 README，用三句话说明这个项目是做什么的。'
 ```
 
-成功时，终端最后几行是回执，其中有 `status="ok"` 和几条 `summary`。完整报告在回执里 `report_path` 指向的文件。
+成功时，终端回执会显示 `status="ok"` 和 `summary`。接单方用 `task_understanding` 简述自己如何理解任务。若调整了范围，`scope_changes` 会说明改动和理由。若换了工具或做法，`tool_changes` 会说明替换内容。这些字段有内容时各占一行，排在摘要之前。旧会话缺少它们仍可读取。回执最多 15 行，完整报告见 `report_path`。
+
+### 如何保留用户原话
+
+CC 发起新任务时，建议传 `--kind` 来选择作业规则和默认上下文。设置 `CC_DELEGATE_BRIEF_CHECK=1` 后，CC 需要传此参数。如果对话中已有相关用户文字，或脚本已自动附上原话，就不用再抄一遍。
+
+如果任务包里没有用户发言，在任务说明中单列原文，例如 `用户原话：请比较这两种格式。`。确实没有原话时写明原因，例如 `用户原话：无，这是定时任务。`。只有标题或只写「无」会被拦下。脚本不能验证手贴内容是否忠实，也无法判断自动附上的发言是否切题。旧模板缺项只记在 `meta.json` 的 `brief_gaps`，不影响派活。
+
+接单方若发现转述与原话、证据不符或范围过窄，可在授权内调整并说明理由。只有继续需要用户本人决定或会造成不可逆后果时，才要求接单方返回 `blocked`。验收时对照用户原话和实际交付物核实结果。
 
 ### 从 Codex 发起
 
@@ -105,8 +113,8 @@ SDK 回执的 token 用量按本次任务内的各轮累加，`cost_usd` 来自 
 ```sh
 delegate=~/.claude/tools/cc-delegate/cc_delegate.py
 python3 "$delegate" run --to codex --model gpt-6.3-astra \
-  --mode write --workspace files --project-dir ~/notes \
-  --task '统一笔记标题格式，保留正文。'
+  --kind other --mode write --workspace files --project-dir ~/notes \
+  --task '用户原话：统一笔记标题格式，保留正文。'
 ```
 
 用回执里的任务号替换下面的 `TASK_ID`。回执列出新增、删除和修改的相对路径，`report_path` 指向包含文本 diff 的报告。二进制或超过 1 MiB 的文件列出大小和 SHA-256。
@@ -141,7 +149,7 @@ python3 "$delegate" rollback TASK_ID
 
 - 同一系统用户下的其他会话也能凭 `task_id` 控制任务。
 - `CC_DELEGATE_SDK_PYTHON` 指向的解释器以宿主权限运行。请指向你自己创建并信任的环境，避免使用待审项目里的 `.venv`。
-- **发出去的上下文**：由 CC 发起时默认 `--context session`，把 CC 当前的对话（从最近一次压缩摘要开始）连同任务文本、固定规则和适用的作业规则一起交给接单方；审阅（`--kind review`）默认 `none`，免得审阅者带上 CC 的倾向。`none` 和 `scoped` 档会自动附上用户最近的原话（约 8000 字以内，一字不改），并告诉接单方：任务说明和原话不一致时以原话为准；`--no-user-words` 可关掉。`--include FILE` 只附上文件的路径和开头几行，接单方需要时会自己去读全文。会话按 `CLAUDE_CODE_SESSION_ID` 定位到发起的那个 CC 会话，取不到时才选该项目最新的会话。由 Codex 发起时，按上节选取 Codex 会话。两者打包前都会脱敏常见的密钥格式，普通业务内容会保留。
+- **发出去的上下文**：由 CC 发起时默认 `--context session`，把 CC 当前的对话（从最近一次压缩摘要开始）连同任务文本、固定规则和适用的作业规则一起交给接单方；审阅（`--kind review`）默认 `none`，免得审阅者带上 CC 的倾向。`none` 和 `scoped` 档会自动附上用户最近的原话（约 8000 字以内）。`--no-user-words` 只关闭这项自动附加，`scoped` 的对话里仍可能有用户发言。`--include FILE` 只附上文件的路径和开头几行，接单方需要时会自己去读全文。会话按 `CLAUDE_CODE_SESSION_ID` 定位到发起的那个 CC 会话，取不到时才选该项目最新的会话。由 Codex 发起时，按上节选取 Codex 会话。两者打包前都会脱敏常见的密钥格式，普通业务内容会保留。
 - **只读任务**直接在指定目录运行。脚本在任务说明里写明「只读模式下不写文件」。三家驱动在只读和写入模式下都能执行命令，脚本不对只读任务做 Git 越界检查。
 - **Git 写入任务**在项目旁的 `../.wt-delegate/<task_id>` 独立克隆中运行。结束后，脚本把提交取回主仓库的 `delegate/<task_id>` 分支。若发现原仓库的分支、引用或工作区状态出现无法解释的变化，回执会标出 `isolation_breach`，跳过 `--onto`，不会撤销原仓库里的改动。没有越界时，`--onto <已有功能分支>` 可将该分支快进到交付提交，回执提供 `rollback` 命令。不能快进、在其他 worktree 中检出或目标是 `main`、`master` 时，脚本拒绝移动分支。
 - **并发名额**。同一仓库默认允许 4 个写入任务同时运行，只读任务默认不限。名额满时，`run` 会输出任务号和 `status="queued"`。可以用 `status` 查看排队状态，用 `cancel` 或 Ctrl-C 取消。排队不保证先到先得。拿到名额后才创建克隆或工作区并启动接单方。默认最多等 30 分钟，到期仍无名额就返回 `repository_readers_busy` 或 `repository_writers_busy`。带 `--onto` 的任务在取号前就独占目标分支，冲突时立即返回 `onto_branch_busy`。`--workspace files` 的同目录写入冲突仍立即返回 `files_workspace_busy`。
@@ -187,7 +195,7 @@ python3 "$delegate" rollback TASK_ID
 | --- | --- |
 | `CC_DELEGATE_CODEX_BACKEND`、`CC_DELEGATE_AGY_BACKEND` | 各接单方的默认后端 |
 | `CC_DELEGATE_AGY_FALLBACK=1` | agy 失败时改派 Codex |
-| `CC_DELEGATE_BRIEF_CHECK=1` | CC 派活前按 delegate 技能的任务说明骨架核对，要求带 `--kind`；缺节时返回 blocked，不派出去。追问和失败改派不查 |
+| `CC_DELEGATE_BRIEF_CHECK=1` | CC 新任务须带 `--kind`，核对用户原话或缺失原因。追问、失败改派和 Codex 发起的任务不查 |
 | `CC_DELEGATE_MAX_WRITERS` | 同一仓库的写入任务上限，默认 4，可设正整数 |
 | `CC_DELEGATE_MAX_READERS` | 同一仓库的只读任务上限，设正整数才限制 |
 | `CC_DELEGATE_SLOT_WAIT` | 名额满时的最长等待秒数，默认 1800，设 `0` 立即返回 busy |
