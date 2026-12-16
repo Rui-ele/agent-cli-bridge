@@ -28,6 +28,8 @@ Claude Code（CC）和 Codex 都可以把代码审阅、调研或修改任务交
 
   装好后在新终端里运行 `codex --version`、`agy --version` 或 `claude --version` 确认能找到。找不到时，脚本会在开始前报 `… executable not found in PATH`。
 
+  没人看屏幕的 Mac（例如只通过 SSH 使用的）建议用 Codex 官方独立安装包，不用 Homebrew cask：cask 下载的程序带隔离标记，首次运行（升级后可能再次出现）要有人在那台机器的屏幕上点安全确认，没人点就一直卡住。脚本派活前会试启动 Codex 及其 `codex-code-mode-host`，20 秒没反应就报错，不派出任务。
+
   通过 SSH 在另一台 Mac 上使用时，macOS 钥匙串是锁着的，存在钥匙串里的登录读不到：claude 可以用 `claude setup-token` 生成长期令牌，放进环境变量 `CLAUDE_CODE_OAUTH_TOKEN`；agy 在 SSH 会话里登录一次即可。
 - **模型名**要填你的账号在该 CLI 里能用的。下文示例用的是作者的模型，可以用各 CLI 列模型的命令（如 `agy models`）查看。
 

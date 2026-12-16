@@ -253,7 +253,8 @@ class DelegateCase(unittest.TestCase):
 
     def worker(self, name, code):
         path = self.bin / name
-        path.write_text(f"#!{sys.executable}\nimport json, os, sys, time\nfrom pathlib import Path\n" + code)
+        path.write_text(f"#!{sys.executable}\nimport json, os, sys, time\nfrom pathlib import Path\n"
+                        "if sys.argv[1:] == ['--version']: sys.exit()\n" + code)
         path.chmod(0o700)
 
     def run_task(self, *args, worker="codex", caller="claude", expected=0, model="synthetic"):
@@ -1955,6 +1956,32 @@ Path(sys.argv[sys.argv.index("-o")+1]).write_text(json.dumps(""" + repr(ANSWER) 
                 self.assertEqual(meta["reason"], worker + " executable not found in PATH")
                 self.assertFalse(cc.clone_root(self.project).exists())
             self.run_task("--backend", "daemon", "--dry-run")
+
+    def test_hung_codex_fails_before_clone(self):
+        self.commit_fixture()
+        hang = f"#!{sys.executable}\nimport time\ntime.sleep(60)\n"
+        for name in ("codex", "codex-code-mode-host"):
+            with self.subTest(name), patch.object(cc, "CODEX_PROBE_SECONDS", 2):
+                self.worker("codex", "sys.exit(19)")
+                path = self.bin / name
+                path.write_text(hang)
+                path.chmod(0o700)
+                self.run_task("--mode", "write", "--dry-run")
+                started = time.monotonic()
+                d, meta = self.run_task("--mode", "write", expected=1)
+                self.assertLess(time.monotonic() - started, 30)
+                self.assertEqual(meta["status"], "failed")
+                self.assertTrue(meta["reason"].startswith(name + " 启动后 2 秒没有反应"), meta["reason"])
+                self.assertFalse((d / "events.jsonl").exists())
+                self.assertFalse(cc.clone_root(self.project).exists())
+
+    def test_startup_check_accepts_probe_errors(self):
+        # A helper that rejects --help still proves it can launch.
+        self.worker("codex-code-mode-host", "sys.exit(2)")
+        self.worker("codex", "sys.stdin.read(); Path(sys.argv[sys.argv.index('-o') + 1])"
+                             f".write_text({json.dumps(ANSWER)!r})")
+        _, meta = self.run_task()
+        self.assertEqual(meta["status"], "ok")
 
     def test_onto_rechecks_worktrees_and_ancestry(self):
         self.commit_fixture()

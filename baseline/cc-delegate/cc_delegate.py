@@ -49,6 +49,8 @@ LOOP_REPEATS = 3
 # network bytes. Counting requests misfired: a subagent's normal, rapid requests are
 # not step events in the parent stream.
 AGY_STALL_SECONDS = 600
+# Generous because the first launch after an upgrade may wait for a malware scan.
+CODEX_PROBE_SECONDS = 20
 SLOT_WAIT_SECONDS = 30 * 60
 AGY_WINDOWS = {f"gemini-3.8-flash-{level}": 1_048_576
                for level in ("low", "medium", "high")}
@@ -1608,10 +1610,38 @@ class CodexDriver(ItemEventDriver):
         return 272_000, True
 
 
+def starts(cmd, timeout):
+    """False only when the program hangs; any exit, even an error, proves it can launch."""
+    try:
+        subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                       timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return False
+    except OSError as exc:
+        raise WorkerLaunchError(f"{cmd[0]} cannot be launched: {exc.strerror}") from exc
+    return True
+
+
 class CodexExec(CodexDriver):
     executable = "codex"
     backend = "exec"
     supports_search = True
+
+    def check_available(self, args):
+        super().check_available(args)
+        if args.dry_run:
+            return
+        # macOS holds a quarantined program at launch until someone answers a dialog on that Mac's
+        # screen. The run then looks alive but never emits an event. The helper has its own dialog;
+        # without it Codex starts, but every command and web search times out.
+        codex = shutil.which(self.executable)
+        helper = Path(codex).resolve().with_name("codex-code-mode-host")
+        probes = [[codex, "--version"]] + ([[str(helper), "--help"]] if helper.is_file() else [])
+        for cmd in probes:
+            if not starts(cmd, CODEX_PROBE_SECONDS):
+                raise WorkerLaunchError(
+                    f"{Path(cmd[0]).name} 启动后 {CODEX_PROBE_SECONDS} 秒没有反应，任务没有派出。"
+                    "如果是 macOS，请到这台机器的屏幕上看有没有安全确认弹窗，由用户本人处理。")
 
     def command(self, args, cwd, run_dir, writable):
         schema = str(run_dir / "schema.json")
@@ -2998,6 +3028,7 @@ def worker_attempt(driver, args, cwd, d, writable, repo, prompt, meta, finish):
             driver = driver_for(args.to, driver.fallback_backend)
             meta["backend"] = driver.backend
             (d / "events.jsonl").rename(startup_log)
+            driver.check_available(args)
             continue
         return rc, stalled, events
 
